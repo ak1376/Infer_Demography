@@ -177,6 +177,11 @@ for IDX in $(seq "$START" "$END"); do
     fi
 done
 
+# ld_window reserves gpu=1 per job. On GPU nodes that serializes windows onto
+# the one GPU; on CPU-only runs each window is single-threaded (moments.LD),
+# so allow one window per allocated core instead of leaving cores idle.
+if [[ "$USE_GPU_LD" == "true" ]]; then LD_GPU_SLOTS=1; else LD_GPU_SLOTS="$SLURM_CPUS_PER_TASK"; fi
+
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
     echo "Nothing to build for this array task (all skipped)."
 else
@@ -190,7 +195,7 @@ else
               --latency-wait 120        \
               --rerun-incomplete        \
               --rerun-triggers mtime    \
-              --resources gpu=1         \
+              --resources gpu="$LD_GPU_SLOTS" \
               -j "$SLURM_CPUS_PER_TASK" \
               "${TARGETS[@]}" || true
 

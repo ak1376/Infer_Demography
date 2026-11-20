@@ -42,7 +42,7 @@
       "ChrX": [1036552, 20902578]
     }
   },
-  "num_draws": 100,
+  "num_draws": 5000,
   "calibration_n_replicates": 100,
   "priors": {
     "N_ANC": [
@@ -117,6 +117,11 @@
     "m_CO_FR",
     "m_FR_CO"
   ],
+  "sim_resource_tiers": [
+    {"max_N": 100000, "mem": "16G", "time": "1-00:00:00"},
+    {"max_N": 300000, "mem": "48G", "time": "2-00:00:00"},
+    {"mem": "96G", "time": "5-00:00:00"}
+  ],
   "selection": {
     "enabled": true,
     "species": "DroMel",
@@ -136,7 +141,7 @@
   "use_residuals": false,
   "residual_engines": "moments",
   "engine": "slim",
-  "use_gpu_ld": true,
+  "use_gpu_ld": false,
   "use_gpu_dadi": false,
   "pts_base": [20, 30, 40],
   "optimizer_algorithm": "LD_LBFGS",

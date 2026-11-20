@@ -90,7 +90,7 @@ THR_DADI="${THR_DADI:-}"
 if [[ "$USE_GPU_LD" == "true" ]]; then
   LD_OPTS=(--partition=kerngpu,gpulong,gpu --gres=gpu:1)
 else
-  LD_OPTS=(--partition=kern,preempt --gres=gpu:0)
+  LD_OPTS=(--partition=kern,preempt --gres=gpu:0 --mem=8G)  # CPU LD: ~220 MB/window, 4 concurrent
 fi
 
 LOCK="$REPO/logs/.pipeline_submit.lock.${SLURM_JOB_ID:-$$}"
@@ -132,8 +132,10 @@ run_stage() {
 
   # Resume support: if this stage's jobs are already queued from an earlier
   # run of this script, wait on them instead of submitting a duplicate.
-  local name existing
+  # A --job-name=... in the extra sbatch args overrides the script's own.
+  local name existing a
   name=$(grep -m1 -oP '(?<=--job-name=)\S+' "$script")
+  for a in "$@"; do [[ "$a" == --job-name=* ]] && name="${a#--job-name=}"; done
   existing=$(squeue -h -u "$USER" -n "$name" -o %F 2>/dev/null | sort -u | tr '\n' ' ')
   if [[ -n "${existing// /}" ]]; then
     log "$key: adopting already-queued job(s) $existing(name $name)"
@@ -170,7 +172,29 @@ log "config: $CFG_PATH  (num_draws=$NUM_DRAWS windows=$NUM_WINDOWS optims=$NUM_O
 log "submit limit: $SUBMIT_LIMIT  poll: ${POLL}s  skip: ${SKIP_STAGES:-none}"
 
 # --- 1. simulate ---
-run_stage sim "$S/running_simulation.sh" "$NUM_DRAWS" "$BS_SIM" ""
+# Configs with "sim_resource_tiers" (e.g. SLiM, where memory/time grow with
+# population size) are split by each draw's largest N into one array per tier,
+# each with its own --mem/--time and job name sim_tier<i>. The tiers run at
+# the same time; the stage is done when all of them are. Configs without the
+# key use the single array with running_simulation.sh's header resources.
+if [[ "$(jq -r 'has("sim_resource_tiers")' "$CFG_PATH")" == "true" ]] && ! skipped sim; then
+  tier_dir="$REPO/logs/sim_tiers/$(basename "$CFG_PATH" .json)"
+  tiers=$(python "$REPO/snakemake_scripts/tier_sim_ids.py" \
+            --experiment-config "$CFG_PATH" --out-dir "$tier_dir")
+  tier_pids=()
+  while IFS=$'\t' read -r ti tmem ttime tn tfile; do
+    log "sim tier $ti: $tn draws, mem=$tmem time=$ttime ($tfile)"
+    ( export SIM_ID_FILE="$tfile"
+      run_stage "sim_tier$ti" "$S/running_simulation.sh" "$tn" "$BS_SIM" "" \
+        --job-name="sim_tier$ti" --mem="$tmem" --time="$ttime" ) &
+    tier_pids+=($!)
+  done <<<"$tiers"
+  for p in "${tier_pids[@]}"; do
+    wait "$p" || { log "a simulation tier failed to submit; fix and resubmit"; exit 1; }
+  done
+else
+  run_stage sim "$S/running_simulation.sh" "$NUM_DRAWS" "$BS_SIM" ""
+fi
 
 # --- 2. three independent branches ---
 branch_ld() {

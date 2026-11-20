@@ -38,6 +38,9 @@ set -euo pipefail
 # scale, since the throttle was originally sized assuming 1 core/task.
 # ---------------------------------------------------------------------------
 BATCH_SIZE="${BATCH_SIZE:-50}"   # number of (sid,opt) pairs per array element
+# First (sid,opt) pair index this array covers. Lets the 500k pairs be split
+# across several arrays when a small BATCH_SIZE would exceed MaxArraySize (12001).
+IDX_OFFSET="${IDX_OFFSET:-0}"
 
 ROOT="${ROOT:-/projects/kernlab/akapoor/Infer_Demography}"
 source "$ROOT/bash_scripts/lib/lib_active_config.sh"
@@ -69,8 +72,8 @@ if [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]]; then
     exit 0
 fi
 
-BATCH_START=$(( SLURM_ARRAY_TASK_ID * BATCH_SIZE ))
-BATCH_END=$((   (SLURM_ARRAY_TASK_ID + 1) * BATCH_SIZE - 1 ))
+BATCH_START=$(( IDX_OFFSET + SLURM_ARRAY_TASK_ID * BATCH_SIZE ))
+BATCH_END=$((   IDX_OFFSET + (SLURM_ARRAY_TASK_ID + 1) * BATCH_SIZE - 1 ))
 [[ $BATCH_END -ge $TOTAL_TASKS ]] && BATCH_END=$(( TOTAL_TASKS - 1 ))
 
 echo "Array $SLURM_ARRAY_TASK_ID → indices $BATCH_START .. $BATCH_END"

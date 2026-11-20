@@ -192,6 +192,31 @@ def compute_residuals(obs_sfs, fit_sfs) -> np.ndarray:
     return np.asarray(obs_sfs) - np.asarray(fit_sfs)
 
 
+def _mask_of(x: Any) -> np.ndarray:
+    """Boolean mask of a moments/dadi Spectrum (masked array); all-False for plain arrays."""
+    return np.ma.getmaskarray(x) if np.ma.isMaskedArray(x) else np.zeros(np.shape(x), dtype=bool)
+
+
+def zero_masked_bins(observed_obj: Any, fitted_obj: Any) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Plain float arrays of both spectra with every masked bin set to 0.
+
+    Spectra mask the corner bins (monomorphic / fixed-in-all) and, when folded,
+    the redundant half. np.asarray() silently drops that mask, which let the
+    fitted spectrum's huge [0,...,0] corner (theta * L-scaled invariant sites)
+    leak into the residuals as a spurious entry. A bin masked in either
+    spectrum is zeroed in both, so shapes (and feature dimensions) are unchanged.
+    """
+    obs = np.asarray(observed_obj, dtype=float).copy()
+    fit = np.asarray(fitted_obj, dtype=float).copy()
+    m_obs, m_fit = _mask_of(observed_obj), _mask_of(fitted_obj)
+    if obs.shape == fit.shape:
+        m_obs = m_fit = m_obs | m_fit
+    obs[m_obs] = 0.0
+    fit[m_fit] = 0.0
+    return obs, fit
+
+
 def _load_model_callable(model_spec: str):
     """
     model_spec: 'module:func'. Supports src.* by loading from project/src/.
@@ -447,14 +472,17 @@ def main():
                 # If fitted isn't a Spectrum-like object, ignore
                 pass
 
+        # Drop masked bins (corners, folded half) from both before comparing
+        observed_m, fitted_m = zero_masked_bins(obs_obj, fitted)
+
         # Optional collapse (note: this changes shape to (n_bins,))
-        obs_to_use = observed
-        fit_to_use = fitted
+        obs_to_use = observed_m
+        fit_to_use = fitted_m
         collapsed = False
 
         if args.n_bins is not None:
-            obs_to_use = collapse_sfs_bins(observed, args.n_bins)
-            fit_to_use = collapse_sfs_bins(fitted, args.n_bins)
+            obs_to_use = collapse_sfs_bins(observed_m, args.n_bins)
+            fit_to_use = collapse_sfs_bins(fitted_m, args.n_bins)
             collapsed = True
         else:
             # Require identical shapes if not collapsing
@@ -470,8 +498,8 @@ def main():
 
         print(
             f"[{mode}] fit_source={which}  "
-            f"sum(Fitted)={float(np.sum(np.asarray(fitted))):.6g}  "
-            f"sum(Observed)={float(np.sum(np.asarray(observed))):.6g}  "
+            f"sum(Fitted)={float(np.sum(fitted_m)):.6g}  "
+            f"sum(Observed)={float(np.sum(observed_m)):.6g}  "
             f"sum(Residuals)={float(np.sum(residuals_flat)):.6g}"
         )
         if collapsed:

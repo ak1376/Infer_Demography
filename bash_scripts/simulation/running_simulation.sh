@@ -2,10 +2,10 @@
 #SBATCH --job-name=sim_job_array                # Job name
 #SBATCH --output=logs/simulation_%A_%a.out      # Standard output log file (%A is job ID, %a is the array index)
 #SBATCH --error=logs/simulation_%A_%a.err       # Standard error log file
-#SBATCH --time=3-00:00:00                        # Time limit (SLiM at N_ANC ~1M, Q=50: ~40 h)
+#SBATCH --time=7-00:00:00                        # Time limit (msprime at N_ANC > ~740k exceeded 18 h). SLiM: per-tier --time from sim_resource_tiers
 #SBATCH --cpus-per-task=2                       # Number of CPU cores per task
-#SBATCH --mem=96G                                # Memory per task (~80 GB est. at N_ANC ~1M)
-#SBATCH --partition=kern,kerngpu                 # Not preempt: a multi-day SLiM run would restart from zero
+#SBATCH --mem=8G                                 # Memory per task (msprime peak ~3 GB). SLiM: per-tier --mem from sim_resource_tiers
+#SBATCH --partition=kern,kerngpu,computelong     # Not preempt: a multi-day SLiM run would restart from zero
 #SBATCH --account=kernlab                       # Account to use
 #SBATCH --requeue                               # Requeue on preemption
 #SBATCH --mail-type=END,FAIL
@@ -24,6 +24,16 @@ CFG_PATH="$(resolve_cfg_path "$ROOT")"
 EXPERIMENT_CONFIG_FILE="$CFG_PATH"
 
 TOTAL_TASKS=$(jq -r '.num_draws' "$EXPERIMENT_CONFIG_FILE")
+
+# Optional: SIM_ID_FILE lists one simulation ID per line (written by
+# snakemake_scripts/tier_sim_ids.py for configs with sim_resource_tiers).
+# Array index i then runs the IDs on lines [i*BATCH_SIZE, (i+1)*BATCH_SIZE)
+# of that file instead of IDs i*BATCH_SIZE.. directly. Unset = old behavior.
+SIM_ID_FILE="${SIM_ID_FILE:-}"
+if [[ -n "$SIM_ID_FILE" ]]; then
+    mapfile -t SIM_IDS < "$SIM_ID_FILE"
+    TOTAL_TASKS=${#SIM_IDS[@]}
+fi
 
 # First launch (no array id yet): compute the correct --array range from
 # num_draws and resubmit as an array, instead of ever requesting a fixed
@@ -82,7 +92,11 @@ EXP_ROOT="/projects/kernlab/akapoor/Infer_Demography/experiments/${DEMOGRAPHIC_M
 
 # Run Snakemake rule for each task in the batch
 for TASK_ID in $(seq $BATCH_START $BATCH_END); do
-    PAD_ID=$(printf "$TASK_ID")   # 0 → 00, 1 → 01 …
+    if [[ -n "$SIM_ID_FILE" ]]; then
+        PAD_ID="${SIM_IDS[$TASK_ID]}"
+    else
+        PAD_ID=$(printf "$TASK_ID")   # 0 → 00, 1 → 01 …
+    fi
 
     snakemake -j "$SLURM_CPUS_PER_TASK" \
       --snakefile /projects/kernlab/akapoor/Infer_Demography/simulation.smk \
