@@ -287,6 +287,10 @@ def main() -> None:
         "--r-bins", type=str, default=None, help="Comma-separated r-bin edges"
     )
     ap.add_argument(
+        "--max-r", type=float, default=None,
+        help="Fit only the r bins whose upper edge is <= this (drops long-range LD)",
+    )
+    ap.add_argument(
         "--n-ref", type=float, default=None, help="Fixed N_ref for rho scaling"
     )
     ap.add_argument(
@@ -349,6 +353,28 @@ def main() -> None:
         r_bins = np.array([float(x) for x in args.r_bins.split(",")], dtype=float)
         if r_bins.ndim != 1 or r_bins.size < 2:
             raise ValueError("--r-bins must have at least 2 edges")
+
+    # Optional: fit only the r bins whose upper edge is <= --max-r (drops the
+    # long-range bins). The empirical means/varcovs hold one entry per r bin
+    # plus a final heterozygosity entry; keep the first n_keep bins + that one.
+    if args.max_r is not None:
+        n_bins = r_bins.size - 1
+        if len(mv["means"]) != n_bins + 1 or len(mv["varcovs"]) != n_bins + 1:
+            raise ValueError(
+                f"{args.empirical}: {len(mv['means'])} means for {n_bins} r bins "
+                f"(expected {n_bins + 1}); --r-bins doesn't match this file"
+            )
+        n_keep = int(np.sum(r_bins[1:] <= args.max_r * (1 + 1e-9)))
+        if n_keep < 1:
+            raise ValueError(f"--max-r {args.max_r} keeps no r bins")
+        r_bins = r_bins[: n_keep + 1]
+        mv = dict(mv)
+        mv["means"] = list(mv["means"][:n_keep]) + [mv["means"][-1]]
+        mv["varcovs"] = list(mv["varcovs"][:n_keep]) + [mv["varcovs"][-1]]
+        if "bins" in mv:
+            mv["bins"] = list(mv["bins"][:n_keep])
+        logging.info("--max-r %g: fitting %d of %d r bins (edges %s)",
+                     args.max_r, n_keep, n_bins, ",".join(f"{x:g}" for x in r_bins))
 
     populations = list(cfg.get("num_samples", {}).keys())
     if not populations:

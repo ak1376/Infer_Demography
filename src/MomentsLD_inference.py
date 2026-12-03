@@ -840,9 +840,12 @@ def create_comparison_plot(
     empirical_data: Dict[str, List[np.ndarray]],
     r_bins: np.ndarray,
     output_path: Path,
+    title: Optional[str] = None,
 ):
     """
     Create comparison plot between empirical and theoretical LD curves.
+    Each panel gets a plain-language title; `title`, if given, is the figure
+    headline (e.g. which parameters the model curve was computed at).
 
     Parameters
     ----------
@@ -934,8 +937,41 @@ def create_comparison_plot(
             rows=rows,
             plot_vcs=True,
             show=False,
-            fig_size=(6, 4),
+            fig_size=(12, 4 * rows),
         )
+
+        # Plain-language panel titles. Stat names index populations in
+        # config["num_samples"] order (0 = first pop, 1 = second pop).
+        p = (populations + ["pop1", "pop2"])[:2]
+        panel_titles = {
+            "DD_0_0":      f"LD within {p[0]}  ($\\sigma_D^2$)",
+            "DD_0_1":      f"LD shared by {p[0]} & {p[1]}  ($D_{{{p[0]}}} D_{{{p[1]}}}$)",
+            "DD_1_1":      f"LD within {p[1]}  ($\\sigma_D^2$)",
+            "Dz_0_0_0":    f"Dz within {p[0]}",
+            "Dz_0_1_1":    f"Dz: {p[0]} D with {p[1]} z",
+            "Dz_1_1_1":    f"Dz within {p[1]}",
+            "pi2_0_0_1_1": f"$\\pi_2$: {p[0]} × {p[1]} diversity",
+            "pi2_0_1_0_1": f"$\\pi_2$: {p[0]}–{p[1]} cross term",
+            "pi2_1_1_1_1": f"$\\pi_2$ within {p[1]}",
+            "pi2_0_0_0_0": f"$\\pi_2$ within {p[0]}",
+        }
+        for ax, stat in zip(fig.axes, [s[0] for s in stats_to_plot]):
+            ax.set_title(panel_titles.get(stat, stat), fontsize=10)
+            ax.set_xlabel("r  (recombination fraction between SNP pairs)", fontsize=8)
+        from matplotlib.lines import Line2D
+        from matplotlib.patches import Patch
+        fig.legend(
+            handles=[
+                Line2D([], [], color="C0", ls="--", label="empirical (real data)"),
+                Patch(color="C0", alpha=0.25, label="empirical 95% CI"),
+                Line2D([], [], color="C0", ls="-", label="model prediction at the parameters in the title"),
+            ],
+            loc="lower center", ncol=3, frameon=False, fontsize=9,
+        )
+        param_txt = "   ".join(f"{k}={sampled_params[k]:.3g}" for k in param_names)
+        head = (title + "\n") if title else ""
+        fig.suptitle(f"{head}{config['demographic_model']}:  {param_txt}", fontsize=10)
+        fig.tight_layout(rect=(0, 0.04, 1, 0.94 if title else 0.96))
 
         fig.savefig(output_path, dpi=300)
         plt.close(fig)

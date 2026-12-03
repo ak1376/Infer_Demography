@@ -66,8 +66,18 @@ PSEUDODIPLOID_POPFILE = RP["PSEUDODIPLOID_POPFILE"]
 DIPLOID_SUFFIX        = RP["DIPLOID_SUFFIX"]          # "" or ".excl-<ids>" in the diploid VCF names
 SFS_SUFFIX            = RP["SFS_SUFFIX"]              # "" or ".excl-<ids>" in the SFS names (same exclude_samples)
 EXCLUDE_SAMPLES       = RP["EXCLUDE_SAMPLES"]
-COMBINED_SFS     = f"{DROSO_DIR}/combined/autosomes.unfolded{SFS_SUFFIX}.sfs.pkl"     # summed autosomal SFS; used by SFS inference
-COMBINED_SFS_META = f"{DROSO_DIR}/combined/autosomes.unfolded{SFS_SUFFIX}.sfs.meta.json"  # summed sequence_length across AUTOSOMES
+# SFS for the top-level (non-per-arm) fit + prediction + calibration path.
+# One arm in real_data_analysis.arms -> that arm's own SFS, so the SFS side
+# matches the LD side (which already uses only REAL_ARMS) and the calibration
+# sims (one region from the config's recombination map). Several arms -> the
+# summed SFS over all AUTOSOMES (combine_autosomal_sfs).
+if len(REAL_DATA_CFG.get("arms", ["Chr3L"])) == 1:
+    _single_arm = REAL_DATA_CFG.get("arms", ["Chr3L"])[0]
+    COMBINED_SFS      = f"{DROSO_DIR}/{_single_arm}/unfolded{SFS_SUFFIX}.sfs.pkl"
+    COMBINED_SFS_META = f"{DROSO_DIR}/{_single_arm}/unfolded{SFS_SUFFIX}.sfs.meta.json"
+else:
+    COMBINED_SFS      = f"{DROSO_DIR}/combined/autosomes.unfolded{SFS_SUFFIX}.sfs.pkl"       # summed autosomal SFS
+    COMBINED_SFS_META = f"{DROSO_DIR}/combined/autosomes.unfolded{SFS_SUFFIX}.sfs.meta.json"  # summed sequence_length across AUTOSOMES
 
 # Per-chromosome path helpers (by-chromosome layout)
 # Phased (a|b) pseudo-diploids: LD stats come from the two known haplotypes.
@@ -833,6 +843,92 @@ rule aggregate_opts_momentsld_real:
 
 
 ##############################################################################
+# REAL DATA: MomentsLD refit on short-range r bins only (pooled scope).      #
+# Same data, settings and restarts as infer_momentsld_real, but fits only    #
+# the r bins with upper edge <= ld_max_r (default 3e-5, where the real data's #
+# excess long-range LD starts), to see whether that excess is what pulls     #
+# MomentsLD away from the SFS fits. Writes only to its own new folder        #
+# ({REAL_LD_ENGINE}_rmax<ld_max_r>); nothing downstream reads it.            #
+#   snakemake -s real_data.smk momentsld_truncated_all --cores 20            #
+#   (other cutoff: add  --config ld_max_r=1e-4)                              #
+#                                                                            #
+# READ-ONLY on existing results: the real LD means/varcovs and the moments   #
+# best fit are passed as params (plain paths), NOT inputs, so Snakemake can  #
+# never decide to rebuild (= overwrite) them for this rule, whatever the     #
+# rerun triggers. The job just fails if either file is missing.              #
+##############################################################################
+LD_MAX_R = float(config.get("ld_max_r", 3e-5))
+REAL_LD_ENGINE_TRUNC = f"{REAL_LD_ENGINE}_rmax{LD_MAX_R:g}"
+_TRUNC_MV       = f"{REAL_LD_ROOT}/means.varcovs.pkl"
+_TRUNC_SFS_BEST = f"{REAL_FIT_ROOT}/inferences/moments/best_fit.pkl"
+
+def _trunc_seed_flag(w):
+    # same logic as _momentsld_seed_flag, but from a path rather than an input
+    if not MOMENTSLD_NEEDS_SFS_FIT:
+        return "--n-ref 1.0"
+    flag = f'--sfs-best-fit-pkl "{_TRUNC_SFS_BEST}"'
+    return flag if REAL_USE_SCALED_UNITS else f"{flag} --n-ref 1.0"
+
+rule infer_momentsld_real_truncated:
+    output:
+        # protected(): write-protected once made; Snakemake refuses to rerun over it
+        pkl = protected(f"{REAL_FIT_ROOT}/runs/run_{{opt}}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"),
+    params:
+        outdir    = lambda w: f"{REAL_FIT_ROOT}/runs/run_{w.opt}/inferences/{REAL_LD_ENGINE_TRUNC}",
+        cfg       = EXP_CFG,
+        bins      = R_BINS_STR,
+        max_r     = LD_MAX_R,
+        mv        = _TRUNC_MV,
+        sfs_best  = _TRUNC_SFS_BEST if MOMENTSLD_NEEDS_SFS_FIT else "",
+        seed_flag = _trunc_seed_flag,
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        test -s "{params.mv}" || {{ echo "missing {params.mv}" >&2; exit 1; }}
+        if [ -n "{params.sfs_best}" ]; then
+            test -s "{params.sfs_best}" || {{ echo "missing {params.sfs_best}" >&2; exit 1; }}
+        fi
+        mkdir -p "{params.outdir}"
+
+        PYTHONPATH={workflow.basedir} \
+        python "src/MomentsLD_real_data.py" \
+            --config           "{params.cfg}" \
+            --empirical        "{params.mv}" \
+            --outdir           "{params.outdir}" \
+            {params.seed_flag} \
+            --r-bins           "{params.bins}" \
+            --max-r            {params.max_r} \
+            --normalization    0 \
+            --opt-seed         {wildcards.opt} \
+            --verbose
+
+        test -f "{output.pkl}"
+        """
+
+rule aggregate_opts_momentsld_real_truncated:
+    input:
+        runs = [f"{REAL_FIT_ROOT}/runs/run_{o}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"
+                for o in range(NUM_REAL_OPTIMS)],
+    output:
+        best = protected(f"{REAL_FIT_ROOT}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"),
+    run:
+        import pickle, pathlib
+        from src.aggregate_utils import aggregate_top_k
+
+        records = [(p, i) for i, p in enumerate(input.runs)]
+        best, diag = aggregate_top_k(records, REAL_TOP_K)
+        best = {"mode": "momentsLD", "max_r": LD_MAX_R, **best}
+        pathlib.Path(output.best).parent.mkdir(parents=True, exist_ok=True)
+        pickle.dump(best, open(output.best, "wb"))
+        print(f"[REAL] Aggregated {diag['n_entries']} truncated (r <= {LD_MAX_R:g}) MomentsLD runs -> {output.best}")
+
+rule momentsld_truncated_all:
+    input:
+        rules.aggregate_opts_momentsld_real_truncated.output.best,
+
+
+##############################################################################
 # REAL DATA: per-arm LD / MomentsLD plots. (The per-arm fits themselves are   #
 # the {scope}="<arm>/" case of aggregate_ld_windows_real /                    #
 # infer_momentsld_real / aggregate_opts_momentsld_real above.)                #
@@ -1223,6 +1319,8 @@ rule calibration_ld_ppc:
         predictions = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}/predictions_{w.model_key}.json",
     output:
         pdf = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/ppc/calibration_ld_ppc.pdf",
+    params:
+        title = lambda w: f"LD calibration check: real LD vs. model at the {w.model_key} predicted parameters ({w.variant}; {', '.join(REAL_ARMS)})",
     threads: 1
     shell:
         r"""
@@ -1232,8 +1330,139 @@ rule calibration_ld_ppc:
             --config        "{input.cfg}" \
             --real-ld-pkl   "{input.real_ld}" \
             --params-json   "{input.predictions}" \
-            --out-path      "{output.pdf}"
+            --out-path      "{output.pdf}" \
+            --title         "{params.title}"
         """
+
+##############################################################################
+# REAL DATA: SFS calibration check at the top-level moments/dadi BEST FIT    #
+# Same check as calibration_simulate/calibration_ppc above, but the params   #
+# come straight from the aggregated SFS fit (inferences/{engine}/sfs_fit.json,#
+# best_params = top restart) instead of an xgboost prediction. Own folder   #
+# (calibration_sfs_fit/{engine}), so it never touches the xgboost outputs.  #
+#   snakemake ".../real_trimmed_proj9x8/calibration_sfs_fit/moments/ppc/calibration_ppc.png"
+##############################################################################
+CALIB_SFS_FIT_ROOT = f"{REAL_FIT_ROOT}/calibration_sfs_fit/{{engine}}"
+
+rule calibration_simulate_sfs_fit:
+    input:
+        cfg = EXP_CFG,
+        fit = f"{REAL_INF_ROOT}/{{engine}}/sfs_fit.json",
+    output:
+        sfs  = f"{CALIB_SFS_FIT_ROOT}/replicate_{{rep}}/SFS.pkl",
+        meta = f"{CALIB_SFS_FIT_ROOT}/replicate_{{rep}}/meta.json",
+    params:
+        out_dir = lambda w: CALIB_SFS_FIT_ROOT.format(engine=w.engine),
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        PYTHONPATH={workflow.basedir} \
+        python snakemake_scripts/calibration_simulate.py \
+            --config                "{input.cfg}" \
+            --params-json           "{input.fit}" \
+            --out-dir               "{params.out_dir}" \
+            --n-replicates          1 \
+            --start-replicate-index {wildcards.rep} \
+            --no-trees
+        """
+
+rule calibration_ppc_sfs_fit:
+    input:
+        cfg  = EXP_CFG,
+        sfs  = COMBINED_SFS,
+        meta = COMBINED_SFS_META,
+        reps = lambda w: expand(
+            f"{CALIB_SFS_FIT_ROOT.format(engine=w.engine)}/replicate_{{rep}}/SFS.pkl",
+            rep=CALIBRATION_REPS,
+        ),
+    output:
+        png     = f"{CALIB_SFS_FIT_ROOT}/ppc/calibration_ppc.png",
+        summary = f"{CALIB_SFS_FIT_ROOT}/ppc/calibration_ppc_summary.json",
+    params:
+        calibration_dir = lambda w: CALIB_SFS_FIT_ROOT.format(engine=w.engine),
+        title           = lambda w: f"{MODEL} ({w.engine} best fit)",
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        PYTHONPATH={workflow.basedir} \
+        python snakemake_scripts/calibration_ppc.py \
+            --config             "{input.cfg}" \
+            --calibration-dir    "{params.calibration_dir}" \
+            --combined-sfs       "{input.sfs}" \
+            --combined-sfs-meta  "{input.meta}" \
+            --out-dir            "$(dirname "{output.png}")" \
+            --title              "{params.title}"
+        """
+
+##############################################################################
+# REAL DATA: SFS calibration check at the pooled MomentsLD BEST FIT          #
+# Same as calibration_simulate_sfs_fit / calibration_ppc_sfs_fit (same       #
+# simulate + PPC scripts and flags, so directly comparable), but the params  #
+# are the top restart (best_params[0]) of                                    #
+# inferences/{REAL_LD_ENGINE}/best_fit.pkl. That pkl is read via params, NOT #
+# input, so Snakemake can never decide to rebuild the MomentsLD fit. Own     #
+# folder (calibration_ld_fit/), so it can't collide with calibration_sfs_fit.#
+#   snakemake -s real_data.smk calibration_ppc_ld_fit_all --cores 20        #
+##############################################################################
+CALIB_LD_FIT_ROOT = f"{REAL_FIT_ROOT}/calibration_ld_fit/{REAL_LD_ENGINE}"
+_CALIB_LD_FIT_PKL = f"{REAL_INF_ROOT}/{REAL_LD_ENGINE}/best_fit.pkl"
+
+rule calibration_simulate_ld_fit:
+    input:
+        cfg = EXP_CFG,
+    output:
+        sfs  = protected(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/SFS.pkl"),
+        meta = protected(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/meta.json"),
+    params:
+        fit_pkl = _CALIB_LD_FIT_PKL,
+        out_dir = CALIB_LD_FIT_ROOT,
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        test -s "{params.fit_pkl}" || {{ echo "missing {params.fit_pkl}" >&2; exit 1; }}
+        PARAMS=$(python -c 'import json,pickle,sys; d=pickle.load(open(sys.argv[1],"rb")); print(json.dumps(d["best_params"][0]))' "{params.fit_pkl}")
+        PYTHONPATH={workflow.basedir} \
+        python snakemake_scripts/calibration_simulate.py \
+            --config                "{input.cfg}" \
+            --params                "$PARAMS" \
+            --out-dir               "{params.out_dir}" \
+            --n-replicates          1 \
+            --start-replicate-index {wildcards.rep} \
+            --no-trees
+        """
+
+rule calibration_ppc_ld_fit:
+    input:
+        cfg  = EXP_CFG,
+        sfs  = COMBINED_SFS,
+        meta = COMBINED_SFS_META,
+        reps = expand(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/SFS.pkl", rep=CALIBRATION_REPS),
+    output:
+        png     = f"{CALIB_LD_FIT_ROOT}/ppc/calibration_ppc.png",
+        summary = f"{CALIB_LD_FIT_ROOT}/ppc/calibration_ppc_summary.json",
+    params:
+        calibration_dir = CALIB_LD_FIT_ROOT,
+        title           = f"{MODEL} ({REAL_LD_ENGINE} best fit)",
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        PYTHONPATH={workflow.basedir} \
+        python snakemake_scripts/calibration_ppc.py \
+            --config             "{input.cfg}" \
+            --calibration-dir    "{params.calibration_dir}" \
+            --combined-sfs       "{input.sfs}" \
+            --combined-sfs-meta  "{input.meta}" \
+            --out-dir            "$(dirname "{output.png}")" \
+            --title              "{params.title}"
+        """
+
+rule calibration_ppc_ld_fit_all:
+    input:
+        rules.calibration_ppc_ld_fit.output.png,
 
 ##############################################################################
 # REAL DATA: SFS calibration check for ONE per-arm moments/dadi run          #

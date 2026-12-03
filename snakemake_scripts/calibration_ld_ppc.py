@@ -45,6 +45,8 @@ def _parse_args():
                       help="Fitted params as an inline JSON object string.")
     ap.add_argument("--out-path", required=True, type=Path,
                      help="Output PDF path.")
+    ap.add_argument("--title", default=None,
+                     help="Figure headline, e.g. which parameters the model curve uses.")
     return ap.parse_args()
 
 
@@ -76,7 +78,7 @@ def main() -> None:
     args.out_path.parent.mkdir(parents=True, exist_ok=True)
     args.out_path.unlink(missing_ok=True)  # create_comparison_plot no-ops if the path already exists
 
-    create_comparison_plot(cfg, params, empirical_data, DEFAULT_R_BINS, args.out_path)
+    create_comparison_plot(cfg, params, empirical_data, DEFAULT_R_BINS, args.out_path, title=args.title)
 
     if args.out_path.stat().st_size == 0:
         raise SystemExit(f"{args.out_path} is empty -- plot generation failed "
