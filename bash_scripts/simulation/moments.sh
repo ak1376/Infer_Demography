@@ -159,6 +159,15 @@ for IDX in $(seq "$BATCH_START" "$BATCH_END"); do
     echo "  SID=$SID OPT=$OPT: no result yet at $TARGET -> will run the optimization"
   fi
 
+  # ---- skip sims whose simulation never finished (e.g. timed out) ----
+  # .done is written only after a successful simulate run. Skipping here
+  # (instead of waiting 10 min and failing the whole task) leaves the other
+  # restarts in this batch unaffected.
+  if [[ ! -f "$ROOT/experiments/${MODEL}/simulations/${SID}/.done" ]]; then
+    echo "  SKIP: sim_${SID} simulation not finished (no .done) (SID=$SID OPT=$OPT)"
+    continue
+  fi
+
   # ---- inputs (optional but you already had these checks) ----
   SFS="$ROOT/experiments/${MODEL}/simulations/${SID}/SFS.pkl"
   PAR="$ROOT/experiments/${MODEL}/simulations/${SID}/sampled_params.pkl"
@@ -186,6 +195,7 @@ else
     --keep-going \
     --latency-wait 300 \
     --rerun-triggers mtime \
+    --allowed-rules infer_engine \
     -j "$SLURM_CPUS_PER_TASK" \
     "${TARGETS[@]}"
 fi

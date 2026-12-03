@@ -124,6 +124,14 @@ for IDX in $(seq "$BATCH_START" "$BATCH_END"); do
     fi
   fi
 
+  # ---- skip sims whose simulation never finished (e.g. timed out) ----
+  # .done is written only after a successful simulate run. Without this,
+  # Snakemake would try to (re)run the whole simulation inside this dadi job.
+  if [[ ! -f "$ROOT/experiments/${MODEL}/simulations/${SID}/.done" ]]; then
+    echo "SKIP: sim_${SID} simulation not finished (no .done) (SID=$SID OPT=$OPT)"
+    continue
+  fi
+
   # ---- what this job will build (per-run output) ----
   TARGET="experiments/${MODEL}/runs/run_${SID}_${OPT}/inferences/dadi/best_fit.pkl"
   echo "QUEUE: $TARGET"
@@ -144,6 +152,7 @@ else
     --rerun-triggers mtime \
     --nolock \
     --keep-going \
+    --allowed-rules infer_engine \
     -j "$SLURM_CPUS_PER_TASK" \
     "${TARGETS[@]}"
 fi

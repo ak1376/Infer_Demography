@@ -138,6 +138,25 @@ for IDX in $(seq "$START" "$END"); do
     MLD_ABS="${ROOT}/${MLD_REL}"
     RAW_VCF="${MLD_ABS}/windows/window_${WIN}.vcf.gz"
 
+    # Only compute LD for windows build_windows.sh has already made. Without
+    # this, a sim that isn't finished yet would make Snakemake rebuild its
+    # whole upstream chain (window -> materialize -> SLiM simulate) inside
+    # this LD job. Already-finished LD pickles are still skipped below even
+    # if their window VCF was later deleted.
+    if [[ ! -f "$RAW_VCF" ]]; then
+        if (( PRUNING_ENABLED )); then
+            done_all=1
+            for frac in "${PRUNE_FRACS[@]}"; do
+                [[ -f "${MLD_ABS}/pruning/$(frac_tag "$frac")/LD_stats/LD_stats_window_${WIN}.pkl" ]] || done_all=0
+            done
+            (( done_all )) && { echo "SKIP: pruned LD exists  SID=$SID WIN=$WIN"; continue; }
+        elif [[ -f "${MLD_ABS}/LD_stats/LD_stats_window_${WIN}.pkl" ]]; then
+            echo "SKIP: unpruned exists  SID=$SID WIN=$WIN"; continue
+        fi
+        echo "[SKIP] SID=$SID WIN=$WIN window VCF not ready (run build_windows.sh first)"
+        continue
+    fi
+
     if (( PRUNING_ENABLED )); then
         # ---- PRUNED-ONLY: config specifies pruning, so unpruned is skipped ---
         for frac in "${PRUNE_FRACS[@]}"; do
