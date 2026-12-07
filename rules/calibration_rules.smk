@@ -84,8 +84,9 @@ def _cset_estimates(w):
     source, variant = _cset_parts(w.cset)
     if variant is not None:
         return f"{REAL_FIT_ROOT}/prediction_{variant}/predictions_{source}.json"
-    fit = REAL_LD_ENGINE if source == "momentsLD" else source
-    return f"{REAL_INF_ROOT}/{fit}/best_fit.pkl"
+    if source == "momentsLD":
+        return REAL_LD_FIT                     # see real_data_rules.smk
+    return f"{REAL_INF_ROOT}/{source}/best_fit.pkl"
 
 
 def _cset_coverage_predictions(w):

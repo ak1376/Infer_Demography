@@ -91,6 +91,16 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
     exp_root = str(cfg.get("experiments_root") or "experiments").rstrip("/")
     fit_root = f"{exp_root}/{model}/real_{data_label}{excl_label}{proj_label}{fix_label}"
 
+    # The MomentsLD best fit that everything downstream reads (combine,
+    # predictions, calibration). pooling_mode "individual" fits each arm on its
+    # own, under <fit_root>/<arm>/inferences/<ld_engine_arm>/; with one arm that
+    # is THE fit. Pooled (or several arms): the pooled fit.
+    pooling = rd.get("pooling_mode", "pooled")
+    if pooling == "individual" and len(arms) == 1:
+        ld_fit = f"{fit_root}/{arms[0]}/inferences/{ld_engine_arm}/best_fit.pkl"
+    else:
+        ld_fit = f"{fit_root}/inferences/{ld_engine}/best_fit.pkl"
+
     data_settings = {
         "trim_region": trim,
         "pseudodiploid_seed": PSEUDODIPLOID_SEED,
@@ -120,6 +130,7 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
         "REAL_LD_ROOT": f"{droso_dir}/ld/{ld_name}",
         "REAL_LD_ENGINE": ld_engine,
         "REAL_LD_ENGINE_ARM": ld_engine_arm,
+        "REAL_LD_FIT": ld_fit,
         "REAL_FIT_ROOT": fit_root,
         "REAL_RUN_ROOT": f"{fit_root}/runs",
         "REAL_INF_ROOT": f"{fit_root}/inferences",

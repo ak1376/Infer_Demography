@@ -136,6 +136,15 @@ REAL_USE_SCALED_UNITS = bool(CFG.get("momentsld_use_scaled_units", True))
 MOMENTSLD_NEEDS_SFS_FIT = REAL_USE_SCALED_UNITS or any(
     v == "moments_best" for v in CFG.get("fixed_parameters", {}).values()
 )
+# Experiment config "ld_max_r" (optional): fit MomentsLD only on the r bins
+# whose upper edge is <= this, dropping the long-range bins (the real data's
+# excess long-range LD starts around 3e-5). The LD stats themselves keep every
+# bin; the cut happens in the fit (MomentsLD_real_data.py --max-r). 3e-5 is
+# not a bin edge, so it keeps the bins up to 2.51e-5. Unset = all bins.
+LD_MAX_R = CFG.get("ld_max_r")
+LD_MAX_R = None if LD_MAX_R is None else float(LD_MAX_R)
+LD_MAX_R_FLAG = "" if LD_MAX_R is None else f"--max-r {LD_MAX_R}"
+
 def _momentsld_seed_flag(w, input):
     if not MOMENTSLD_NEEDS_SFS_FIT:
         return "--n-ref 1.0"
@@ -145,6 +154,10 @@ def _momentsld_seed_flag(w, input):
 # src/real_paths.py). REAL_LD_ENGINE names the pooled MomentsLD fit subdir,
 # REAL_LD_ENGINE_ARM the per-arm one (arm is already in that path).
 REAL_LD_ENGINE     = RP["REAL_LD_ENGINE"]
+# The MomentsLD best fit read downstream (combine_results_real,
+# build_real_prediction_dataset, calibration): the per-arm fit when
+# pooling_mode is "individual" with one arm, else the pooled one.
+REAL_LD_FIT        = RP["REAL_LD_FIT"]
 REAL_LD_ENGINE_ARM = RP["REAL_LD_ENGINE_ARM"]
 
 # Real-data LD windows/LD_stats/aggregated means+varcovs are pure functions of
@@ -779,6 +792,7 @@ rule infer_momentsld_real:
         outdir = lambda w: f"{REAL_FIT_ROOT}/{w.scope}runs/run_{w.opt}/inferences/{w.ld_engine}",
         cfg    = EXP_CFG,
         bins   = R_BINS_STR,
+        max_r  = LD_MAX_R_FLAG,
         seed_flag = _momentsld_seed_flag,
     threads: 1
     shell:
@@ -793,6 +807,7 @@ rule infer_momentsld_real:
             --outdir           "{params.outdir}" \
             {params.seed_flag} \
             --r-bins           "{params.bins}" \
+            {params.max_r} \
             --normalization    0 \
             --opt-seed         {wildcards.opt} \
             --verbose
@@ -828,98 +843,13 @@ rule aggregate_opts_momentsld_real:
         # MomentsLD has no direct access to theta, so there's no absolute-scale
         # implication to carry through.
         best, diag = aggregate_top_k(records, REAL_TOP_K)
-        best = {"mode": "momentsLD", **({"arm": arm} if arm else {}), **best}
+        best = {"mode": "momentsLD", **({"arm": arm} if arm else {}), "max_r": LD_MAX_R, **best}
 
         pathlib.Path(output.best).parent.mkdir(parents=True, exist_ok=True)
         pickle.dump(best, open(output.best, "wb"))
 
         print(f"✅ [REAL{'/' + arm if arm else ''}] Aggregated {diag['n_entries']} MomentsLD optimization results → {output.best}")
 
-
-##############################################################################
-# REAL DATA: MomentsLD refit on short-range r bins only (pooled scope).      #
-# Same data, settings and restarts as infer_momentsld_real, but fits only    #
-# the r bins with upper edge <= ld_max_r (default 3e-5, where the real data's #
-# excess long-range LD starts), to see whether that excess is what pulls     #
-# MomentsLD away from the SFS fits. Writes only to its own new folder        #
-# ({REAL_LD_ENGINE}_rmax<ld_max_r>); nothing downstream reads it.            #
-#   snakemake -s real_data.smk momentsld_truncated_all --cores 20            #
-#   (other cutoff: add  --config ld_max_r=1e-4)                              #
-#                                                                            #
-# READ-ONLY on existing results: the real LD means/varcovs and the moments   #
-# best fit are passed as params (plain paths), NOT inputs, so Snakemake can  #
-# never decide to rebuild (= overwrite) them for this rule, whatever the     #
-# rerun triggers. The job just fails if either file is missing.              #
-##############################################################################
-LD_MAX_R = float(config.get("ld_max_r", 3e-5))
-REAL_LD_ENGINE_TRUNC = f"{REAL_LD_ENGINE}_rmax{LD_MAX_R:g}"
-_TRUNC_MV       = f"{REAL_LD_ROOT}/means.varcovs.pkl"
-_TRUNC_SFS_BEST = f"{REAL_FIT_ROOT}/inferences/moments/best_fit.pkl"
-
-def _trunc_seed_flag(w):
-    # same logic as _momentsld_seed_flag, but from a path rather than an input
-    if not MOMENTSLD_NEEDS_SFS_FIT:
-        return "--n-ref 1.0"
-    flag = f'--sfs-best-fit-pkl "{_TRUNC_SFS_BEST}"'
-    return flag if REAL_USE_SCALED_UNITS else f"{flag} --n-ref 1.0"
-
-rule infer_momentsld_real_truncated:
-    output:
-        # protected(): write-protected once made; Snakemake refuses to rerun over it
-        pkl = protected(f"{REAL_FIT_ROOT}/runs/run_{{opt}}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"),
-    params:
-        outdir    = lambda w: f"{REAL_FIT_ROOT}/runs/run_{w.opt}/inferences/{REAL_LD_ENGINE_TRUNC}",
-        cfg       = EXP_CFG,
-        bins      = R_BINS_STR,
-        max_r     = LD_MAX_R,
-        mv        = _TRUNC_MV,
-        sfs_best  = _TRUNC_SFS_BEST if MOMENTSLD_NEEDS_SFS_FIT else "",
-        seed_flag = _trunc_seed_flag,
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        test -s "{params.mv}" || {{ echo "missing {params.mv}" >&2; exit 1; }}
-        if [ -n "{params.sfs_best}" ]; then
-            test -s "{params.sfs_best}" || {{ echo "missing {params.sfs_best}" >&2; exit 1; }}
-        fi
-        mkdir -p "{params.outdir}"
-
-        PYTHONPATH={workflow.basedir} \
-        python "src/MomentsLD_real_data.py" \
-            --config           "{params.cfg}" \
-            --empirical        "{params.mv}" \
-            --outdir           "{params.outdir}" \
-            {params.seed_flag} \
-            --r-bins           "{params.bins}" \
-            --max-r            {params.max_r} \
-            --normalization    0 \
-            --opt-seed         {wildcards.opt} \
-            --verbose
-
-        test -f "{output.pkl}"
-        """
-
-rule aggregate_opts_momentsld_real_truncated:
-    input:
-        runs = [f"{REAL_FIT_ROOT}/runs/run_{o}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"
-                for o in range(NUM_REAL_OPTIMS)],
-    output:
-        best = protected(f"{REAL_FIT_ROOT}/inferences/{REAL_LD_ENGINE_TRUNC}/best_fit.pkl"),
-    run:
-        import pickle, pathlib
-        from src.aggregate_utils import aggregate_top_k
-
-        records = [(p, i) for i, p in enumerate(input.runs)]
-        best, diag = aggregate_top_k(records, REAL_TOP_K)
-        best = {"mode": "momentsLD", "max_r": LD_MAX_R, **best}
-        pathlib.Path(output.best).parent.mkdir(parents=True, exist_ok=True)
-        pickle.dump(best, open(output.best, "wb"))
-        print(f"[REAL] Aggregated {diag['n_entries']} truncated (r <= {LD_MAX_R:g}) MomentsLD runs -> {output.best}")
-
-rule momentsld_truncated_all:
-    input:
-        rules.aggregate_opts_momentsld_real_truncated.output.best,
 
 
 ##############################################################################
@@ -1036,7 +966,7 @@ rule combine_results_real:
 
         moments   = f"{REAL_INF_ROOT}/moments/best_fit.pkl",
         dadi      = f"{REAL_INF_ROOT}/dadi/best_fit.pkl",
-        momentsLD = f"{REAL_INF_ROOT}/{REAL_LD_ENGINE}/best_fit.pkl",
+        momentsLD = REAL_LD_FIT,
 
         # FIMs (upper-tri flattened) for whatever engines you computed
         fims = lambda w: [
@@ -1089,12 +1019,27 @@ rule combine_results_real:
 #                                                                             #
 #   snakemake experiments/<MODEL>/real_trimmed/prediction_<variant>/real_features_df.pkl
 ##############################################################################
+# The trained models learned from full-range MomentsLD fits on the
+# simulations (the simulation side has no ld_max_r yet), so feeding them a
+# truncated real fit would mix two kinds of MomentsLD estimate without any
+# error. Refuse until the models are retrained on truncated simulation fits;
+# then run with  --config allow_ld_max_r_predictions=1.
+def _ld_max_r_guard(w):
+    if LD_MAX_R is not None and not config.get("allow_ld_max_r_predictions"):
+        raise ValueError(
+            f"ld_max_r={LD_MAX_R:g} is set, so the real MomentsLD fit uses only short-range "
+            f"r bins, but the trained models in modeling_{w.variant}/ were trained on "
+            f"full-range MomentsLD fits. Predictions would mix the two. Retrain on truncated "
+            f"simulation fits first, then rerun with --config allow_ld_max_r_predictions=1.")
+    return []
+
 rule build_real_prediction_dataset:
     input:
+        guard          = _ld_max_r_guard,
         cfg            = EXP_CFG,
         moments        = f"{REAL_INF_ROOT}/moments/best_fit.pkl",
         dadi           = f"{REAL_INF_ROOT}/dadi/best_fit.pkl",
-        ld             = f"{REAL_INF_ROOT}/{REAL_LD_ENGINE}/best_fit.pkl",
+        ld             = REAL_LD_FIT,
         train_features = lambda w: _real_train_features(w.variant),
         empirical_norm_stats = lambda w: _real_empirical_norm_stats(w.variant),
         fims = lambda w: [
@@ -1130,6 +1075,7 @@ rule build_real_prediction_dataset:
             --config         "{input.cfg}" \
             --real-inf-dir   "{params.real_inf_dir}" \
             --ld-engine-subdir "{params.ld_engine_subdir}" \
+            --ld-fit-pkl     "{input.ld}" \
             --train-features "{input.train_features}" \
             --empirical-norm-stats "{input.empirical_norm_stats}" \
             --out-dir        "{params.out_dir}" \

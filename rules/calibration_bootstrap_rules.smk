@@ -232,6 +232,11 @@ rule boot_ld_means:
 ##############################################################################
 # MomentsLD, one restart per job (mirrors infer_momentsld_real)
 ##############################################################################
+# Same r-bin cutoff as the real fit (experiment config "ld_max_r", see
+# infer_momentsld_real), so each replicate is fit exactly like the real data.
+_BOOT_LD_MAX_R = CFG.get("ld_max_r")
+BOOT_LD_MAX_R_FLAG = "" if _BOOT_LD_MAX_R is None else f"--max-r {float(_BOOT_LD_MAX_R)}"
+
 def _boot_momentsld_flag(w, input):
     if not MOMENTSLD_NEEDS_SFS_FIT:
         return "--n-ref 1.0"
@@ -261,6 +266,7 @@ rule boot_infer_momentsld:
             --outdir        "{params.outdir}" \
             {params.seed_flag} \
             --r-bins        "{params.bins}" \
+            {BOOT_LD_MAX_R_FLAG} \
             --normalization 0 \
             --opt-seed      {wildcards.opt} \
             --verbose

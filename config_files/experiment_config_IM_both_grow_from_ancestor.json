@@ -105,6 +105,7 @@
     ]
   },
   "momentsld_use_scaled_units": false,
+  "ld_max_r": 3e-05,
   "ld_diagonal_only_varcov": false,
   "fixed_parameters": {
   },

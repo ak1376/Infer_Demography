@@ -38,6 +38,9 @@ def _parse_args():
                     help="Subdir name under --real-inf-dir for the MomentsLD engine "
                          "(matches Snakefile's REAL_LD_ENGINE, e.g. "
                          "'MomentsLD_Chr2L_Chr3L_genmap'). Default 'MomentsLD' for backward compat.")
+    ap.add_argument("--ld-fit-pkl", type=Path, default=None,
+                    help="The MomentsLD best_fit.pkl itself, wherever it is (e.g. the per-arm "
+                         "fit in pooling_mode 'individual'); overrides --ld-engine-subdir.")
     ap.add_argument("--train-features", required=True, type=Path,
                     help="Training features_df.pkl used as the exact column template.")
     ap.add_argument("--empirical-norm-stats", type=Path, default=None,
@@ -85,7 +88,7 @@ def main() -> None:
 
     mom_path = real / "moments" / "best_fit.pkl"
     dadi_path = real / "dadi" / "best_fit.pkl"
-    ld_path = real / args.ld_engine_subdir / "best_fit.pkl"
+    ld_path = args.ld_fit_pkl or (real / args.ld_engine_subdir / "best_fit.pkl")
 
     if mom_path.exists():
         data["moments"] = _load_pickle(mom_path)
@@ -194,6 +197,7 @@ def main() -> None:
         "extra_columns_dropped": extra,
         "train_features_template": str(args.train_features),
         "real_inf_dir": str(real),
+        "momentsld_fit": str(ld_path),
         "normalized": True,
         "normalization": (
             "z-score by uniform-prior mean/std for parameter columns; "
