@@ -52,16 +52,15 @@ NUM_DRAWS=$(jq -r '.num_draws'          "$CFG")
 NUM_OPTIMS=$(jq -r '.num_optimizations' "$CFG")
 MODEL=$(jq -r    '.demographic_model'   "$CFG")
 TOTAL_TASKS=$(( NUM_DRAWS * NUM_OPTIMS ))
-
-PRUNE_MODE=$(jq -r '.prune_mode // "off"' "$CFG")
-case "$PRUNE_MODE" in
-    fraction) PRUNE_FRACS=$(jq -r '(.prune_keep_values // [])[] | (. * 100 | round | tostring) | "thin" + .' "$CFG" 2>/dev/null || true) ;;
-    count)    PRUNE_FRACS=$(jq -r '(.prune_keep_values // [])[] | tostring | "n" + .'                      "$CFG" 2>/dev/null || true) ;;
-    *)        PRUNE_FRACS="" ;;
-esac
+# Where this config's MomentsLD fits go, relative to a sim's inference/run dir:
+# MomentsLD[/pruning/<tag>], plus /maxr<value> when "ld_max_r" is set -- the
+# same helper the Snakemake rules use (src/ld_paths.py), so truncated fits
+# never land on top of full-range ones.
+LD_FIT_SUBDIR=$(python3 "$ROOT/src/ld_paths.py" "$CFG" momentsld_fit_subdir)
 
 echo "CFG: $CFG"
 echo "MODEL: $MODEL  NUM_DRAWS: $NUM_DRAWS  NUM_OPTIMS: $NUM_OPTIMS  TOTAL_TASKS: $TOTAL_TASKS"
+echo "LD_FIT_SUBDIR: $LD_FIT_SUBDIR"
 echo "SLURM_JOB_ID=${SLURM_JOB_ID:-unset}  SLURM_ARRAY_TASK_ID=${SLURM_ARRAY_TASK_ID:-unset}"
 echo "SLURM_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-unset}"
 
@@ -86,35 +85,19 @@ fi
 # Collect every target this array task needs, then build them all in one
 # Snakemake call (see header comment for rationale).
 TARGETS=()
-if [[ -n "$PRUNE_FRACS" ]]; then
-    ALLOWED_RULE="infer_momentsld"
-else
-    ALLOWED_RULE="infer_momentsld"
-fi
+ALLOWED_RULE="infer_momentsld"
 
 for IDX in $(seq "$BATCH_START" "$BATCH_END"); do
     SID=$(( IDX / NUM_OPTIMS ))
     OPT=$(( IDX % NUM_OPTIMS ))
 
-    if [[ -n "$PRUNE_FRACS" ]]; then
-        for FRAC_TAG in $PRUNE_FRACS; do
-            CANON_OUT="$ROOT/experiments/${MODEL}/inferences/sim_${SID}/MomentsLD/pruning/${FRAC_TAG}/best_fit.pkl"
-            if [[ -s "$CANON_OUT" ]]; then
-                echo "[sim_${SID} ${FRAC_TAG}] already aggregated -> skipping OPT=$OPT"
-                continue
-            fi
-            echo "QUEUE: (mixed, ${FRAC_TAG}) SID=$SID OPT=$OPT"
-            TARGETS+=("experiments/${MODEL}/runs/run_${SID}_${OPT}/inferences/MomentsLD/pruning/${FRAC_TAG}/best_fit.pkl")
-        done
-    else
-        CANON_OUT="$ROOT/experiments/${MODEL}/inferences/sim_${SID}/MomentsLD/best_fit.pkl"
-        if [[ -s "$CANON_OUT" ]]; then
-            echo "[sim_${SID}] already aggregated -> skipping OPT=$OPT"
-            continue
-        fi
-        echo "QUEUE: SID=$SID OPT=$OPT"
-        TARGETS+=("experiments/${MODEL}/runs/run_${SID}_${OPT}/inferences/MomentsLD/best_fit.pkl")
+    CANON_OUT="$ROOT/experiments/${MODEL}/inferences/sim_${SID}/${LD_FIT_SUBDIR}/best_fit.pkl"
+    if [[ -s "$CANON_OUT" ]]; then
+        echo "[sim_${SID}] already aggregated (${LD_FIT_SUBDIR}) -> skipping OPT=$OPT"
+        continue
     fi
+    echo "QUEUE: SID=$SID OPT=$OPT (${LD_FIT_SUBDIR})"
+    TARGETS+=("experiments/${MODEL}/runs/run_${SID}_${OPT}/inferences/${LD_FIT_SUBDIR}/best_fit.pkl")
 done
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then

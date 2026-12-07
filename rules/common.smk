@@ -103,7 +103,12 @@ if _unknown:
 # results.png (+ feature_importances.png for random_forest / xgboost).
 REG_TYPES  = config["linear"]["types"]  # e.g. ["standard","ridge","lasso","elasticnet"]
 MODEL_KEYS = [f"linear_{r}" for r in REG_TYPES] + ["random_forest", "xgboost"]
-TRAINED_MODEL_DIR = f"experiments/{MODEL}/modeling_{{variant}}/{{model_key}}"
+# With "ld_max_r" set, modeling folders are modeling_<variant>_maxr<value>
+# (models trained on truncated-r MomentsLD fits); unset, plain
+# modeling_<variant>. See src/ld_paths.py.
+from src.ld_paths import modeling_suffix
+MODELING_SUFFIX = modeling_suffix(CFG)
+TRAINED_MODEL_DIR = f"experiments/{MODEL}/modeling_{{variant}}{MODELING_SUFFIX}/{{model_key}}"
 
 # Real-data side only (real_data.smk, calibration, calibration_bootstrap.smk):
 # experiment config "experiments_root" (default "experiments") is where real
@@ -113,7 +118,7 @@ TRAINED_MODEL_DIR = f"experiments/{MODEL}/modeling_{{variant}}/{{model_key}}"
 EXP_ROOT = str(CFG.get("experiments_root") or "experiments").rstrip("/")
 
 def real_side_modeling_dir(variant):
-    return f"{EXP_ROOT}/{MODEL}/modeling_{variant}"
+    return f"{EXP_ROOT}/{MODEL}/modeling_{variant}{MODELING_SUFFIX}"
 
 def real_side_model_obj(variant, model_key):
     return f"{real_side_modeling_dir(variant)}/{model_key}/mdl_obj.pkl"

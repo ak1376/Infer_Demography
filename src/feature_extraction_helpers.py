@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from ld_paths import momentsld_subdir
+from ld_paths import momentsld_subdir, all_inferences_name
 
 # =============================================================================
 # Constants
@@ -725,6 +725,9 @@ class DatasetBuildConfig:
     feature_source: str = "inference"
     # MomentsLD output dir under inferences/sim_<sid>/ (src/ld_paths.py)
     ld_subdir: str = "MomentsLD"
+    # combined per-sim results file: all_inferences.pkl, or
+    # all_inferences_maxr<value>.pkl with ld_max_r set (src/ld_paths.py)
+    inferences_name: str = "all_inferences.pkl"
 
 
 def _sfs_interior(sfs) -> np.ndarray:
@@ -798,7 +801,7 @@ def build_feature_target_tables(
             continue
         if exclude_sims is not None and sid in exclude_sims:
             continue
-        inf_pickle = infer_basedir / f"sim_{sid}/all_inferences.pkl"
+        inf_pickle = infer_basedir / f"sim_{sid}" / cfg.inferences_name
         truth_pickle = sim_basedir / f"{sid}/sampled_params.pkl"
         if not truth_pickle.exists():
             continue
@@ -1068,6 +1071,7 @@ def build_modeling_datasets(
         tune_pct=tune_pct,
         feature_source=feature_source,
         ld_subdir=momentsld_subdir(cfg_raw),
+        inferences_name=all_inferences_name(cfg_raw),
     )
 
     feat_df, targ_df = build_feature_target_tables(

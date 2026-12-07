@@ -103,6 +103,16 @@ def _parse_args():
         default=None,
         help="Start-point seed (experiment_config['opt_seed']), set by Snakemake's {opt} wildcard.",
     )
+    p.add_argument(
+        "--max-r",
+        type=float,
+        default=None,
+        help=(
+            "Fit only the r bins whose upper edge is <= this (experiment config "
+            "'ld_max_r'). Means/varcovs on disk keep every bin; the cut is made "
+            "in memory just before optimisation. Default: all bins."
+        ),
+    )
     p.add_argument("-v", "--verbose", action="count", default=0)
     return p.parse_args()
 
@@ -179,7 +189,34 @@ def main():
     # 3) custom NLopt L-BFGS optimisation (skips if best_fit.pkl exists)
     # ------------------------------------------------------------------
     if not a.skip_optimize:
+        if a.max_r is not None:
+            empirical_data, r_vec = _truncate_r_bins(empirical_data, r_vec, a.max_r)
         run_momentsld_inference(cfg, empirical_data, results_dir, r_vec, sampled_params)
+
+
+def _truncate_r_bins(mv, r_bins, max_r):
+    """Keep the r bins whose upper edge is <= max_r (same cut as
+    src/MomentsLD_real_data.py --max-r). means/varcovs hold one entry per r
+    bin plus a final heterozygosity entry; keep the first n_keep bins + that
+    one. Returns a new dict and edge array; the inputs are not modified."""
+    n_bins = r_bins.size - 1
+    if len(mv["means"]) != n_bins + 1 or len(mv["varcovs"]) != n_bins + 1:
+        raise ValueError(
+            f"{len(mv['means'])} means for {n_bins} r bins (expected {n_bins + 1}); "
+            "--r-bins doesn't match these LD stats"
+        )
+    n_keep = int(np.sum(r_bins[1:] <= max_r * (1 + 1e-9)))
+    if n_keep < 1:
+        raise ValueError(f"--max-r {max_r} keeps no r bins")
+    out = dict(mv)
+    out["means"] = list(mv["means"][:n_keep]) + [mv["means"][-1]]
+    out["varcovs"] = list(mv["varcovs"][:n_keep]) + [mv["varcovs"][-1]]
+    if "bins" in mv:
+        out["bins"] = list(mv["bins"][:n_keep])
+    r_bins = r_bins[: n_keep + 1]
+    logging.warning("--max-r %g: fitting %d of %d r bins (edges %s)",
+                    max_r, n_keep, n_bins, ",".join(f"{x:g}" for x in r_bins))
+    return out, r_bins
 
 
 if __name__ == "__main__":

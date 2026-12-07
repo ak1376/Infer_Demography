@@ -46,6 +46,9 @@ CFG="$(resolve_cfg_path "$ROOT")"
 SNAKEFILE="$ROOT/real_data.smk"
 
 load_real_data_config "$CFG"
+# "" or "_maxr<value>" when "ld_max_r" is set (src/ld_paths.py): the models
+# trained on truncated-r simulation fits, matching the truncated real fit.
+MODELING_SUFFIX=$(python3 "$ROOT/src/ld_paths.py" "$CFG" modeling_suffix)
 
 # Must match the Snakefile's MODELING_VARIANTS.
 MODELING_VARIANTS=(
@@ -67,7 +70,7 @@ echo "MODEL=$MODEL"
 
 for variant in "${MODELING_VARIANTS[@]}"; do
     REAL_PRED_ROOT="${REAL_FIT_ROOT}/prediction_${variant}"
-    MODELING_DIR="experiments/${MODEL}/modeling_${variant}"
+    MODELING_DIR="experiments/${MODEL}/modeling_${variant}${MODELING_SUFFIX}"
 
     echo "[$variant] Building real prediction dataset -> ${REAL_PRED_ROOT}/real_features_df.pkl"
     snakemake \

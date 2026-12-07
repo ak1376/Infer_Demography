@@ -36,6 +36,9 @@ SNAKEFILE="$ROOT/simulation.smk"
 
 NUM_DRAWS=$(jq -r '.num_draws'          "$CFG")
 MODEL=$(jq -r '.demographic_model'      "$CFG")
+# all_inferences.pkl, or all_inferences_maxr<value>.pkl with "ld_max_r" set
+# (src/ld_paths.py) -- the same name rule combine_results writes.
+ALL_INF_NAME=$(python3 "$ROOT/src/ld_paths.py" "$CFG" all_inferences_name)
 
 mkdir -p logs
 
@@ -107,7 +110,7 @@ for sid in $(seq "$RUN_START" "$RUN_END"); do
   echo "combine_results: sid=$sid"
 
   SFS_FILE="experiments/${MODEL}/simulations/${sid}/SFS.pkl"
-  TARGET_COMBO="experiments/${MODEL}/inferences/sim_${sid}/all_inferences.pkl"
+  TARGET_COMBO="experiments/${MODEL}/inferences/sim_${sid}/${ALL_INF_NAME}"
 
   if [[ ! -f "$SFS_FILE" ]]; then
     echo "ERROR: Missing simulation for sim_${sid}"

@@ -1019,23 +1019,13 @@ rule combine_results_real:
 #                                                                             #
 #   snakemake experiments/<MODEL>/real_trimmed/prediction_<variant>/real_features_df.pkl
 ##############################################################################
-# The trained models learned from full-range MomentsLD fits on the
-# simulations (the simulation side has no ld_max_r yet), so feeding them a
-# truncated real fit would mix two kinds of MomentsLD estimate without any
-# error. Refuse until the models are retrained on truncated simulation fits;
-# then run with  --config allow_ld_max_r_predictions=1.
-def _ld_max_r_guard(w):
-    if LD_MAX_R is not None and not config.get("allow_ld_max_r_predictions"):
-        raise ValueError(
-            f"ld_max_r={LD_MAX_R:g} is set, so the real MomentsLD fit uses only short-range "
-            f"r bins, but the trained models in modeling_{w.variant}/ were trained on "
-            f"full-range MomentsLD fits. Predictions would mix the two. Retrain on truncated "
-            f"simulation fits first, then rerun with --config allow_ld_max_r_predictions=1.")
-    return []
+# With "ld_max_r" set, the real MomentsLD fit uses only the short-range r
+# bins, and real_side_modeling_dir() (rules/common.smk) points at
+# modeling_<variant>_maxr<value>/, the models trained on truncated simulation
+# fits -- so the real fit and the trained models always use the same r range.
 
 rule build_real_prediction_dataset:
     input:
-        guard          = _ld_max_r_guard,
         cfg            = EXP_CFG,
         moments        = f"{REAL_INF_ROOT}/moments/best_fit.pkl",
         dadi           = f"{REAL_INF_ROOT}/dadi/best_fit.pkl",

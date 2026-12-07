@@ -36,6 +36,9 @@ source "$ROOT/bash_scripts/lib/lib_active_config.sh"
 CFG_PATH="$(resolve_cfg_path "$ROOT")"
 SNAKEFILE="$ROOT/modeling.smk"
 MODEL=$(jq -r '.demographic_model' "$CFG_PATH")
+# "" or "_maxr<value>" when "ld_max_r" is set (src/ld_paths.py), matching
+# MODELING_SUFFIX in rules/common.smk.
+MODELING_SUFFIX=$(python3 "$ROOT/src/ld_paths.py" "$CFG_PATH" modeling_suffix)
 
 # Same defaults modeling.smk uses (see rules/common.smk).
 if [[ -z "${VARIANTS:-}" ]]; then
@@ -61,7 +64,7 @@ pairs_for_family() {
 if [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]]; then
   # Fail fast (before queueing anything) if a dataset is missing.
   for v in $VARIANTS; do
-    ds="$ROOT/experiments/${MODEL}/modeling_${v}/datasets/normalized_train_features.pkl"
+    ds="$ROOT/experiments/${MODEL}/modeling_${v}${MODELING_SUFFIX}/datasets/normalized_train_features.pkl"
     [[ -f "$ds" ]] || { echo "Missing dataset: $ds -- run aggregate_features.sh first." >&2; exit 1; }
   done
 
@@ -88,7 +91,7 @@ fi
 : "${FAMILY:?FAMILY not set (submit via the launcher, not sbatch --array directly)}"
 mapfile -t PAIRS < <(pairs_for_family "$FAMILY")
 read -r VARIANT MODEL_KEY <<< "${PAIRS[$SLURM_ARRAY_TASK_ID]}"
-TARGET="experiments/${MODEL}/modeling_${VARIANT}/${MODEL_KEY}/mdl_obj.pkl"
+TARGET="experiments/${MODEL}/modeling_${VARIANT}${MODELING_SUFFIX}/${MODEL_KEY}/mdl_obj.pkl"
 echo "FAMILY=$FAMILY  VARIANT=$VARIANT  MODEL_KEY=$MODEL_KEY"
 echo "TARGET: $TARGET"
 

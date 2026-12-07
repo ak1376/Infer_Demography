@@ -39,9 +39,19 @@ export EXP_CFG="$CFG"
 
 NUM_DRAWS=$(jq -r '.num_draws'          "$CFG")
 MODEL=$(jq -r '.demographic_model'      "$CFG")
-# MomentsLD or MomentsLD/pruning/<tag> -- same helper the Snakemake rules use
-LD_SUBDIR=$(PYTHONPATH="$ROOT/src" python3 -c 'import json, sys; from ld_paths import momentsld_subdir; print(momentsld_subdir(json.load(open(sys.argv[1]))))' "$CFG")
-FITS=(moments dadi "$LD_SUBDIR")
+# MomentsLD fit dir: MomentsLD[/pruning/<tag>][/maxr<value>] -- same helper
+# the Snakemake rules use (src/ld_paths.py), so with "ld_max_r" set this
+# aggregates the truncated fits into their own folder.
+LD_FIT_SUBDIR=$(python3 "$ROOT/src/ld_paths.py" "$CFG" momentsld_fit_subdir)
+# AGG_FITS picks which tools to aggregate: "all" (default: moments, dadi,
+# MomentsLD) or "momentsld" (MomentsLD only, e.g. after refitting MomentsLD
+# with ld_max_r while the moments/dadi fits are already aggregated).
+AGG_FITS="${AGG_FITS:-all}"
+case "$AGG_FITS" in
+  all)       FITS=(moments dadi "$LD_FIT_SUBDIR") ;;
+  momentsld) FITS=("$LD_FIT_SUBDIR") ;;
+  *) echo "ERROR: AGG_FITS must be 'all' or 'momentsld', got '$AGG_FITS'" >&2; exit 2 ;;
+esac
 
 mkdir -p logs
 
@@ -52,6 +62,7 @@ echo "SLURM_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-unset}"
 echo "BATCH_SIZE=$BATCH_SIZE"
 echo "SIM_RANGE=${SIM_RANGE:-<unset>}"
 echo "FORCE=$FORCE DRYRUN=$DRYRUN"
+echo "AGG_FITS=$AGG_FITS -> ${FITS[*]}"
 
 # ----------------------------
 # Helper: canonical output is "non-empty"

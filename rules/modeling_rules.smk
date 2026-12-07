@@ -52,7 +52,7 @@ def _xgb_opt_flags():
 # Also writes (undeclared, inference variants only) estimate-vs-truth        #
 # metrics_*.json / *.png and outliers_* reports next to these files.         #
 ##############################################################################
-DATASETS_DIR = f"experiments/{MODEL}/modeling_{{variant}}/datasets"
+DATASETS_DIR = f"experiments/{MODEL}/modeling_{{variant}}{MODELING_SUFFIX}/datasets"
 
 rule combine_features:
     input:
@@ -69,7 +69,7 @@ rule combine_features:
         nval_X      = f"{DATASETS_DIR}/normalized_val_features.pkl",
         nval_y      = f"{DATASETS_DIR}/normalized_val_targets.pkl",
     params:
-        outdir = f"experiments/{MODEL}/modeling_{{variant}}",
+        outdir = f"experiments/{MODEL}/modeling_{{variant}}{MODELING_SUFFIX}",
         flags  = lambda w: VARIANT_FEATURE_FLAGS[w.variant],
     threads: 1
     shell:
@@ -86,7 +86,7 @@ rule combine_features:
 # {model_key}: linear_<reg> (REG_TYPES), random_forest or xgboost. Script,  #
 # threads and model-specific flags come from the tables below.              #
 ##############################################################################
-DATASET = f"experiments/{MODEL}/modeling_{{variant}}/datasets/normalized_{{split}}_{{xy}}.pkl"
+DATASET = f"experiments/{MODEL}/modeling_{{variant}}{MODELING_SUFFIX}/datasets/normalized_{{split}}_{{xy}}.pkl"
 
 TRAIN_SCRIPTS = {
     "linear":        "snakemake_scripts/linear_evaluation.py",

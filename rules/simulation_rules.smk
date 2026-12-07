@@ -37,17 +37,29 @@ LD_ROOT     = f"experiments/{MODEL}/inferences/sim_{{sid}}/MomentsLD"
 # "prune_keep_values" ([one value]). With pruning on, every LD output for a
 # sim lives under MomentsLD/pruning/<tag>/ instead of MomentsLD/ -- see
 # src/ld_paths.py. Raw (unthinned) windows always stay in MomentsLD/windows/.
-from src.ld_paths import prune_tag, prune_flag, momentsld_subdir
+from src.ld_paths import (prune_tag, prune_flag, momentsld_subdir, momentsld_fit_subdir,
+                          all_inferences_name, ld_max_r)
 PRUNE_TAG  = prune_tag(CFG)             # e.g. "n5000", or None
 LD_SUBDIR  = momentsld_subdir(CFG)      # "MomentsLD" or "MomentsLD/pruning/<tag>"
-LD_DIR     = f"experiments/{MODEL}/inferences/sim_{{sid}}/{LD_SUBDIR}"          # LD stats, means/varcovs, aggregated fit
-LD_RUN_DIR = f"experiments/{MODEL}/runs/run_{{sid}}_{{opt}}/inferences/{LD_SUBDIR}"  # one optimizer restart
+LD_DIR     = f"experiments/{MODEL}/inferences/sim_{{sid}}/{LD_SUBDIR}"          # LD stats, means/varcovs
+
+# MomentsLD fits: LD_SUBDIR, plus /maxr<value> when the experiment config sets
+# "ld_max_r" (fit only the r bins with upper edge <= ld_max_r). The LD stats
+# and means.varcovs above are shared; only the fits and everything built from
+# them (all_inferences_<tag>.pkl, modeling_<variant>_<tag>/) are tagged, so
+# full-range and truncated results never overwrite each other. See src/ld_paths.py.
+LD_FIT_SUBDIR = momentsld_fit_subdir(CFG)
+LD_MAX_R      = ld_max_r(CFG)
+LD_MAX_R_FLAG = "" if LD_MAX_R is None else f"--max-r {LD_MAX_R}"
+LD_FIT_DIR = f"experiments/{MODEL}/inferences/sim_{{sid}}/{LD_FIT_SUBDIR}"          # aggregated fit
+LD_RUN_DIR = f"experiments/{MODEL}/runs/run_{{sid}}_{{opt}}/inferences/{LD_FIT_SUBDIR}"  # one optimizer restart
 
 # Aggregated (top-K) fit per tool and sim (rule aggregate_opts). {fit} is
-# moments, dadi or LD_SUBDIR, so the MomentsLD one is LD_DIR/best_fit.pkl.
-SIM_FITS = ["moments", "dadi", LD_SUBDIR]
+# moments, dadi or LD_FIT_SUBDIR, so the MomentsLD one is LD_FIT_DIR/best_fit.pkl.
+SIM_FITS = ["moments", "dadi", LD_FIT_SUBDIR]
 AGG_FIT  = f"experiments/{MODEL}/inferences/sim_{{sid}}/{{fit}}/best_fit.pkl"
-MOMENTSLD_BEST_FIT = AGG_FIT.replace("{fit}", LD_SUBDIR)
+MOMENTSLD_BEST_FIT = AGG_FIT.replace("{fit}", LD_FIT_SUBDIR)
+ALL_INFERENCES = f"experiments/{MODEL}/inferences/sim_{{sid}}/{all_inferences_name(CFG)}"
 
 wildcard_constraints:
     fit = "|".join(re.escape(f) for f in SIM_FITS),
@@ -159,7 +171,7 @@ rule infer_engine:
 
 ##############################################################################
 # RULE aggregate_opts – keep the top-K optimizer restarts for one tool/sim   #
-# {fit} is moments, dadi, or LD_SUBDIR (MomentsLD[/pruning/<tag>]); reads   #
+# {fit} is moments, dadi, or LD_FIT_SUBDIR (MomentsLD[/pruning/<tag>][/maxr<r>]); reads
 # runs/run_<sid>_<opt>/inferences/<fit>/best_fit.pkl and writes            #
 # inferences/sim_<sid>/<fit>/best_fit.pkl.                                  #
 # No hard dependency on the per-restart files on purpose: aggregation works #
@@ -422,6 +434,7 @@ rule infer_momentsld:
         results_dir = lambda w: LD_RUN_DIR.format(sid=w.sid, opt=w.opt),
         bins = R_BINS_STR,
         cfg = EXP_CFG,
+        max_r = LD_MAX_R_FLAG,
     threads: 1
     shell:
         r"""
@@ -435,6 +448,7 @@ rule infer_momentsld:
             --results-dir "{params.results_dir}" \
             --config-file "{params.cfg}" \
             --r-bins      "{params.bins}" \
+            {params.max_r} \
             --opt-seed    {wildcards.opt}
 
         test -f "{output.pkl}"
@@ -530,7 +544,7 @@ rule combine_results:
             for eng in RESIDUAL_ENGINES
         ],
     output:
-        combo = f"experiments/{MODEL}/inferences/sim_{{sid}}/all_inferences.pkl"
+        combo = ALL_INFERENCES
     run:
         import pickle, pathlib
         from src.combine_payloads import build_fim_payload, build_residual_payload

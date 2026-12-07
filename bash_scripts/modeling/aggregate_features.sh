@@ -15,6 +15,9 @@ source "$ROOT/bash_scripts/lib/lib_active_config.sh"
 CFG_PATH="$(resolve_cfg_path "$ROOT")"
 SNAKEFILE="$ROOT/modeling.smk"
 MODEL=$(jq -r '.demographic_model' "$CFG_PATH")
+# "" or "_maxr<value>" when "ld_max_r" is set (src/ld_paths.py), matching
+# MODELING_SUFFIX in rules/common.smk.
+MODELING_SUFFIX=$(python3 "$ROOT/src/ld_paths.py" "$CFG_PATH" modeling_suffix)
 
 # Same list modeling.smk builds: the experiment config's "modeling_variants",
 # defaulting to the four inference variants (see rules/common.smk).
@@ -23,7 +26,7 @@ mapfile -t MODELING_VARIANTS < <(jq -r '(.modeling_variants // ["w_FIM_w_SFSresi
 # One combine_features job writes every dataset file for its variant.
 DATA_TARGETS=()
 for variant in "${MODELING_VARIANTS[@]}"; do
-  DATA_TARGETS+=("experiments/${MODEL}/modeling_${variant}/datasets/features_df.pkl")
+  DATA_TARGETS+=("experiments/${MODEL}/modeling_${variant}${MODELING_SUFFIX}/datasets/features_df.pkl")
 done
 
 snakemake \
