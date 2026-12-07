@@ -95,7 +95,7 @@ SFS_ENGINES = ["moments", "dadi"]
 ALL_ENGINES = SFS_ENGINES + [REAL_LD_ENGINE]
 
 def _modeling_dir(variant):
-    return f"experiments/{MODEL}/modeling_{variant}"
+    return real_side_modeling_dir(variant)
 
 wildcard_constraints:
     rep        = r"\d+",
@@ -341,7 +341,7 @@ rule boot_build_features:
 rule boot_predict:
     input:
         feats          = rules.boot_build_features.output.feats,
-        model          = lambda w: f"{TRAINED_MODEL_DIR.format(variant=w.variant, model_key=w.model_key)}/mdl_obj.pkl",
+        model          = lambda w: real_side_model_obj(w.variant, w.model_key),
         train_features = lambda w: f"{_modeling_dir(w.variant)}/datasets/features_df.pkl",
         cfg            = EXP_CFG,
     output:
@@ -399,4 +399,28 @@ rule boot_summarize:
             --out-features-raw "{output.features_raw}" \
             --out-predictions  "{output.predictions}" \
             --out-summary      "{output.summary}"
+        """
+
+
+# Histogram per parameter of the bootstrap predictions (src.plotting_helpers).
+_MODEL_LABELS = {"xgboost": "XGBoost", "random_forest": "random forest"}
+
+rule boot_plot_histograms:
+    input:
+        predictions = f"{BOOT_OUT}/predictions.csv",
+        summary     = f"{BOOT_OUT}/bootstrap_summary.json",
+    output:
+        png = f"{BOOT_OUT}/bootstrap_histograms.png",
+    params:
+        label = lambda w: _MODEL_LABELS.get(w.model_key, w.model_key),
+    threads: 1
+    shell:
+        r"""
+        set -euo pipefail
+        PYTHONPATH={workflow.basedir} \
+        python snakemake_scripts/plot_bootstrap_histograms.py \
+            --predictions "{input.predictions}" \
+            --summary     "{input.summary}" \
+            --out         "{output.png}" \
+            --model-label "{params.label}"
         """

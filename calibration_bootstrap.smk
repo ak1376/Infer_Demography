@@ -29,5 +29,5 @@ include: "rules/calibration_bootstrap_rules.smk"
 rule all:
     default_target: True
     input:
-        expand(rules.boot_summarize.output.summary,
+        expand(rules.boot_plot_histograms.output.png,
                variant=BOOT_VARIANT, model_key=BOOT_MODEL_KEY),

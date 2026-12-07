@@ -194,3 +194,59 @@ def visualizing_results(
 
     plt.savefig(filename, format="png", dpi=300)
     plt.show()
+
+
+# ── Parametric bootstrap ────────────────────────────────────────────────────
+_BOOT_FILL, _BOOT_EST, _BOOT_CI = "#8FA8C8", "#1F3A5F", "#6B7785"
+_INK, _MUTED = "#1E1E1E", "#5A5A5A"
+
+
+def plot_bootstrap_histograms(predictions, summary_params, out_path, model_label="XGBoost", ncol=4):
+    """
+    One histogram per parameter of the parametric-bootstrap predictions, with
+    the real-data estimate the replicates were simulated at (theta_hat) and
+    the 95% percentile interval.
+
+    predictions     DataFrame, one row per bootstrap replicate, one column per
+                    parameter (predictions.csv from summarize_calibration_bootstrap.py)
+    summary_params  bootstrap_summary.json["parameters"]: per parameter a dict
+                    with theta_hat, percentile_ci_95, rel_bias
+    out_path        where to save the figure
+    """
+    params = [p for p in predictions.columns
+              if isinstance(summary_params.get(p), dict) and "theta_hat" in summary_params[p]]
+    if not params:
+        raise ValueError("no parameter in predictions has a theta_hat in the summary")
+
+    nrow = math.ceil(len(params) / ncol)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 3.2 * nrow), squeeze=False)
+    axes = axes.ravel()
+    for ax, p in zip(axes, params):
+        x, s = predictions[p].dropna(), summary_params[p]
+        ax.hist(x, bins=15, color=_BOOT_FILL, edgecolor="white", linewidth=1.5)
+        ax.axvline(s["theta_hat"], color=_BOOT_EST, lw=2.2)
+        for q in s["percentile_ci_95"]:
+            ax.axvline(q, color=_BOOT_CI, lw=1, ls="--")
+        ax.set_title(f"{p}\nbias {s['rel_bias']:+.1%}", fontsize=10, color=_INK)
+        ax.ticklabel_format(axis="x", style="sci", scilimits=(-3, 4))
+        ax.tick_params(colors=_MUTED, labelsize=8)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            ax.spines[side].set_color("#BBBBBB")
+    for ax in axes[len(params):]:
+        ax.set_visible(False)
+    axes[0].set_ylabel("bootstrap replicates", color=_MUTED)
+
+    handles = [plt.Rectangle((0, 0), 1, 1, color=_BOOT_FILL),
+               plt.Line2D([], [], color=_BOOT_EST, lw=2.2),
+               plt.Line2D([], [], color=_BOOT_CI, lw=1, ls="--")]
+    fig.legend(handles, [f"bootstrap predictions (n={len(predictions)})",
+                         f"{model_label} estimate on real data",
+                         "95% percentile interval"],
+               loc="lower center", ncol=3, frameon=False, fontsize=9)
+    fig.suptitle(f"Parametric bootstrap of the {model_label} real-data estimates", color=_INK)
+    fig.tight_layout(rect=(0, 0.06, 1, 0.97))
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+    return out_path

@@ -183,7 +183,7 @@ REAL_TOP_K    = int(CFG.get("real_top_k", TOP_K))
 REAL_PRED_ROOT = f"{REAL_FIT_ROOT}/prediction_{{variant}}"
 
 def _real_modeling_dir(variant):
-    return f"experiments/{MODEL}/modeling_{variant}"
+    return real_side_modeling_dir(variant)
 
 def _real_train_features(variant):
     return f"{_real_modeling_dir(variant)}/datasets/features_df.pkl"
@@ -196,16 +196,13 @@ def _real_norm_train_features(variant):
 
 # model_key wildcard -> trained mdl_obj.pkl path (rule train_model), for a given variant
 def _real_model_objs(variant):
-    return {k: f"{TRAINED_MODEL_DIR.format(variant=variant, model_key=k)}/mdl_obj.pkl" for k in MODEL_KEYS}
+    return {k: real_side_model_obj(variant, k) for k in MODEL_KEYS}
 
 # model_key set is the same across variants.
 REAL_MODEL_KEYS = MODEL_KEYS
 
-# Model-calibration check (posterior-predictive): simulate at the real-data
-# fitted params, one job per (variant, model_key, rep) so replicates can run
-# as parallel SLURM array tasks (see bash_scripts/simulation/calibration_simulate.sh) --
-# each array task builds just its own replicate_{rep} target.
-CALIBRATION_ROOT = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/replicate_{{rep}}"
+# Calibration replicates per check (rules/calibration_rules.smk and the
+# per-arm calibration_simulate_fit below).
 NUM_CALIBRATION_REPLICATES = int(CFG.get("calibration_n_replicates", 20))
 CALIBRATION_REPS = list(range(NUM_CALIBRATION_REPLICATES))
 
@@ -237,12 +234,9 @@ wildcard_constraints:
     arm        = r"Chr(2L|2R|3L|3R|X)",
     start      = r"\d+",
     end        = r"\d+",
-    # TEMPORARY: widened to also allow the raw dadi/moments/momentsLD fits
-    # (not just trained ML model keys) as calibration_simulate/calibration_ppc/
-    # calibration_ld_ppc model_key values, so those PPC checks can run against
-    # the direct SFS/LD fit for comparison against the ML surrogate's PPC.
-    # Revert to just REAL_MODEL_KEYS once that comparison is done.
-    model_key  = "|".join(REAL_MODEL_KEYS) + "|dadi|moments|momentsLD",
+    # Engine best fits are calibrated under calibration_engine_fits/<fit>/
+    # (rules/calibration_rules.smk), so model_key is only trained models.
+    model_key  = "|".join(REAL_MODEL_KEYS),
     scope      = r"(Chr(2L|2R|3L|3R|X)/)?",
     ld_engine  = "|".join(re.escape(e) for e in sorted({REAL_LD_ENGINE, REAL_LD_ENGINE_ARM})),
     rep        = r"\d+",
@@ -1213,256 +1207,6 @@ rule shap_real_data:
             --out-dir             "{params.out_dir}" \
             --model-key           "{wildcards.model_key}"
         """
-
-##############################################################################
-# REAL DATA: calibration_simulate – model calibration / posterior-predictive #
-# check. Simulate at the real-data fitted params (predictions_{model_key}    #
-# from predict_real_data), one job per {variant}/{model_key}/{rep} so        #
-# replicates run as parallel SLURM array tasks                              #
-# (bash_scripts/simulation/calibration_simulate.sh) instead of a sequential  #
-# loop in one job. Saves the tree sequence + SFS per replicate for           #
-# comparison against the real observed SFS.                                 #
-#                                                                             #
-#   snakemake experiments/<MODEL>/real_trimmed/calibration_<variant>/<model_key>/replicate_<rep>/SFS.pkl
-##############################################################################
-rule calibration_simulate:
-    input:
-        cfg         = EXP_CFG,
-        predictions = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}/predictions_{w.model_key}.json",
-    output:
-        trees  = f"{CALIBRATION_ROOT}/tree_sequence.trees",
-        sfs    = f"{CALIBRATION_ROOT}/SFS.pkl",
-        meta   = f"{CALIBRATION_ROOT}/meta.json",
-    params:
-        out_dir = lambda w: f"{REAL_FIT_ROOT}/calibration_{w.variant}/{w.model_key}",
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_simulate.py \
-            --config               "{input.cfg}" \
-            --params-json          "{input.predictions}" \
-            --out-dir              "{params.out_dir}" \
-            --n-replicates         1 \
-            --start-replicate-index {wildcards.rep}
-        """
-
-# Convenience target: all calibration_n_replicates replicates for one
-# {variant}/{model_key} (reads the count from the config's calibration_n_replicates
-# key). bash_scripts/simulation/calibration_simulate.sh reads the same key itself to size its
-# SLURM --array range -- this rule is for driving the same count through plain
-# snakemake (e.g. local runs) without SLURM.
-rule calibration_simulate_all_reps:
-    input:
-        lambda w: expand(
-            f"{REAL_FIT_ROOT}/calibration_{w.variant}/{w.model_key}/replicate_{{rep}}/SFS.pkl",
-            rep=CALIBRATION_REPS,
-        )
-    output:
-        touch(f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/.all_reps_done")
-
-##############################################################################
-# REAL DATA: calibration_ppc – model calibration / posterior-predictive check #
-# plots + summary. Compares SFS-derived pi/Tajima's D/FST and SFS shape       #
-# between the real observed COMBINED_SFS and all calibration_n_replicates     #
-# calibration_simulate replicates for one {variant}/{model_key}. Requires all #
-# replicates (calibration_simulate) to already exist.                        #
-#                                                                             #
-#   snakemake experiments/<MODEL>/real_trimmed/calibration_<variant>/<model_key>/ppc/calibration_ppc.png
-##############################################################################
-rule calibration_ppc:
-    input:
-        cfg  = EXP_CFG,
-        sfs  = COMBINED_SFS,
-        meta = COMBINED_SFS_META,
-        reps = lambda w: expand(
-            f"{REAL_FIT_ROOT}/calibration_{w.variant}/{w.model_key}/replicate_{{rep}}/SFS.pkl",
-            rep=CALIBRATION_REPS,
-        ),
-    output:
-        png     = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/ppc/calibration_ppc.png",
-        summary = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/ppc/calibration_ppc_summary.json",
-    params:
-        calibration_dir = lambda w: f"{REAL_FIT_ROOT}/calibration_{w.variant}/{w.model_key}",
-        out_dir         = lambda w: f"{REAL_FIT_ROOT}/calibration_{w.variant}/{w.model_key}/ppc",
-        title           = lambda w: f"{MODEL} ({w.variant}/{w.model_key})",
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_ppc.py \
-            --config             "{input.cfg}" \
-            --calibration-dir    "{params.calibration_dir}" \
-            --combined-sfs       "{input.sfs}" \
-            --combined-sfs-meta  "{input.meta}" \
-            --out-dir            "{params.out_dir}" \
-            --title              "{params.title}"
-        """
-
-##############################################################################
-# REAL DATA: calibration_ld_ppc – model calibration / posterior-predictive   #
-# check, LD version. Does the theoretical LD decay curve at the fitted       #
-# params (predictions_{model_key} from predict_real_data) reproduce the      #
-# empirical LD decay measured directly from the real data? Purely analytic   #
-# (moments.Demes.LD at the fitted params vs REAL_LD_ROOT/means.varcovs.pkl)  #
-# -- no calibration_simulate replicates needed, so this doesn't depend on    #
-# the (SLURM-array) tree-sequence simulations at all.                        #
-#                                                                             #
-#   snakemake experiments/<MODEL>/real_trimmed/calibration_<variant>/<model_key>/ppc/calibration_ld_ppc.pdf
-##############################################################################
-rule calibration_ld_ppc:
-    input:
-        cfg         = EXP_CFG,
-        real_ld     = f"{REAL_LD_ROOT}/means.varcovs.pkl",
-        predictions = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}/predictions_{w.model_key}.json",
-    output:
-        pdf = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}/ppc/calibration_ld_ppc.pdf",
-    params:
-        title = lambda w: f"LD calibration check: real LD vs. model at the {w.model_key} predicted parameters ({w.variant}; {', '.join(REAL_ARMS)})",
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_ld_ppc.py \
-            --config        "{input.cfg}" \
-            --real-ld-pkl   "{input.real_ld}" \
-            --params-json   "{input.predictions}" \
-            --out-path      "{output.pdf}" \
-            --title         "{params.title}"
-        """
-
-##############################################################################
-# REAL DATA: SFS calibration check at the top-level moments/dadi BEST FIT    #
-# Same check as calibration_simulate/calibration_ppc above, but the params   #
-# come straight from the aggregated SFS fit (inferences/{engine}/sfs_fit.json,#
-# best_params = top restart) instead of an xgboost prediction. Own folder   #
-# (calibration_sfs_fit/{engine}), so it never touches the xgboost outputs.  #
-#   snakemake ".../real_trimmed_proj9x8/calibration_sfs_fit/moments/ppc/calibration_ppc.png"
-##############################################################################
-CALIB_SFS_FIT_ROOT = f"{REAL_FIT_ROOT}/calibration_sfs_fit/{{engine}}"
-
-rule calibration_simulate_sfs_fit:
-    input:
-        cfg = EXP_CFG,
-        fit = f"{REAL_INF_ROOT}/{{engine}}/sfs_fit.json",
-    output:
-        sfs  = f"{CALIB_SFS_FIT_ROOT}/replicate_{{rep}}/SFS.pkl",
-        meta = f"{CALIB_SFS_FIT_ROOT}/replicate_{{rep}}/meta.json",
-    params:
-        out_dir = lambda w: CALIB_SFS_FIT_ROOT.format(engine=w.engine),
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_simulate.py \
-            --config                "{input.cfg}" \
-            --params-json           "{input.fit}" \
-            --out-dir               "{params.out_dir}" \
-            --n-replicates          1 \
-            --start-replicate-index {wildcards.rep} \
-            --no-trees
-        """
-
-rule calibration_ppc_sfs_fit:
-    input:
-        cfg  = EXP_CFG,
-        sfs  = COMBINED_SFS,
-        meta = COMBINED_SFS_META,
-        reps = lambda w: expand(
-            f"{CALIB_SFS_FIT_ROOT.format(engine=w.engine)}/replicate_{{rep}}/SFS.pkl",
-            rep=CALIBRATION_REPS,
-        ),
-    output:
-        png     = f"{CALIB_SFS_FIT_ROOT}/ppc/calibration_ppc.png",
-        summary = f"{CALIB_SFS_FIT_ROOT}/ppc/calibration_ppc_summary.json",
-    params:
-        calibration_dir = lambda w: CALIB_SFS_FIT_ROOT.format(engine=w.engine),
-        title           = lambda w: f"{MODEL} ({w.engine} best fit)",
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_ppc.py \
-            --config             "{input.cfg}" \
-            --calibration-dir    "{params.calibration_dir}" \
-            --combined-sfs       "{input.sfs}" \
-            --combined-sfs-meta  "{input.meta}" \
-            --out-dir            "$(dirname "{output.png}")" \
-            --title              "{params.title}"
-        """
-
-##############################################################################
-# REAL DATA: SFS calibration check at the pooled MomentsLD BEST FIT          #
-# Same as calibration_simulate_sfs_fit / calibration_ppc_sfs_fit (same       #
-# simulate + PPC scripts and flags, so directly comparable), but the params  #
-# are the top restart (best_params[0]) of                                    #
-# inferences/{REAL_LD_ENGINE}/best_fit.pkl. That pkl is read via params, NOT #
-# input, so Snakemake can never decide to rebuild the MomentsLD fit. Own     #
-# folder (calibration_ld_fit/), so it can't collide with calibration_sfs_fit.#
-#   snakemake -s real_data.smk calibration_ppc_ld_fit_all --cores 20        #
-##############################################################################
-CALIB_LD_FIT_ROOT = f"{REAL_FIT_ROOT}/calibration_ld_fit/{REAL_LD_ENGINE}"
-_CALIB_LD_FIT_PKL = f"{REAL_INF_ROOT}/{REAL_LD_ENGINE}/best_fit.pkl"
-
-rule calibration_simulate_ld_fit:
-    input:
-        cfg = EXP_CFG,
-    output:
-        sfs  = protected(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/SFS.pkl"),
-        meta = protected(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/meta.json"),
-    params:
-        fit_pkl = _CALIB_LD_FIT_PKL,
-        out_dir = CALIB_LD_FIT_ROOT,
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        test -s "{params.fit_pkl}" || {{ echo "missing {params.fit_pkl}" >&2; exit 1; }}
-        PARAMS=$(python -c 'import json,pickle,sys; d=pickle.load(open(sys.argv[1],"rb")); print(json.dumps(d["best_params"][0]))' "{params.fit_pkl}")
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_simulate.py \
-            --config                "{input.cfg}" \
-            --params                "$PARAMS" \
-            --out-dir               "{params.out_dir}" \
-            --n-replicates          1 \
-            --start-replicate-index {wildcards.rep} \
-            --no-trees
-        """
-
-rule calibration_ppc_ld_fit:
-    input:
-        cfg  = EXP_CFG,
-        sfs  = COMBINED_SFS,
-        meta = COMBINED_SFS_META,
-        reps = expand(f"{CALIB_LD_FIT_ROOT}/replicate_{{rep}}/SFS.pkl", rep=CALIBRATION_REPS),
-    output:
-        png     = f"{CALIB_LD_FIT_ROOT}/ppc/calibration_ppc.png",
-        summary = f"{CALIB_LD_FIT_ROOT}/ppc/calibration_ppc_summary.json",
-    params:
-        calibration_dir = CALIB_LD_FIT_ROOT,
-        title           = f"{MODEL} ({REAL_LD_ENGINE} best fit)",
-    threads: 1
-    shell:
-        r"""
-        set -euo pipefail
-        PYTHONPATH={workflow.basedir} \
-        python snakemake_scripts/calibration_ppc.py \
-            --config             "{input.cfg}" \
-            --calibration-dir    "{params.calibration_dir}" \
-            --combined-sfs       "{input.sfs}" \
-            --combined-sfs-meta  "{input.meta}" \
-            --out-dir            "$(dirname "{output.png}")" \
-            --title              "{params.title}"
-        """
-
-rule calibration_ppc_ld_fit_all:
-    input:
-        rules.calibration_ppc_ld_fit.output.png,
 
 ##############################################################################
 # REAL DATA: SFS calibration check for ONE per-arm moments/dadi run          #

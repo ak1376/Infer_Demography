@@ -5,6 +5,7 @@
 ##############################################################################
 include: "rules/common.smk"
 include: "rules/real_data_rules.smk"
+include: "rules/calibration_rules.smk"
 
 rule all:
     default_target: True

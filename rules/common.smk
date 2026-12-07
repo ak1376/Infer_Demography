@@ -105,6 +105,19 @@ REG_TYPES  = config["linear"]["types"]  # e.g. ["standard","ridge","lasso","elas
 MODEL_KEYS = [f"linear_{r}" for r in REG_TYPES] + ["random_forest", "xgboost"]
 TRAINED_MODEL_DIR = f"experiments/{MODEL}/modeling_{{variant}}/{{model_key}}"
 
+# Real-data side only (real_data.smk, calibration, calibration_bootstrap.smk):
+# experiment config "experiments_root" (default "experiments") is where real
+# fits / calibration / bootstrap are written (src/real_paths.py) and where the
+# trained models they use are read. simulation.smk / modeling.smk always use
+# experiments/ -- train elsewhere and copy the modeling_<variant>/ folders in.
+EXP_ROOT = str(CFG.get("experiments_root") or "experiments").rstrip("/")
+
+def real_side_modeling_dir(variant):
+    return f"{EXP_ROOT}/{MODEL}/modeling_{variant}"
+
+def real_side_model_obj(variant, model_key):
+    return f"{real_side_modeling_dir(variant)}/{model_key}/mdl_obj.pkl"
+
 wildcard_constraints:
     variant    = "|".join(VARIANT_FEATURE_FLAGS),
     opt        = "|".join(str(i) for i in range(NUM_OPTIMS)),

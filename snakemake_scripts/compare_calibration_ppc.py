@@ -93,7 +93,9 @@ def main() -> None:
             }
             ax.text(j, 1.0, f"{pct:.0f}%", transform=ax.get_xaxis_transform(),
                     ha="center", va="bottom", fontsize=8, color=COLORS[j])
-        ax.axhline(obs_stats[k], color="red", lw=1.5, ls="--", label="observed")
+        ax.axhline(obs_stats[k], color="red", lw=0.8, ls=":", alpha=0.6)
+        ax.plot([(len(sets) - 1) / 2], [obs_stats[k]], "o", color="red", ms=8,
+                zorder=5, label="observed")
         ax.set_xticks(range(len(sets)))
         ax.set_xticklabels([s["label"] for s in sets], fontsize=9)
         ax.set_title(lab, fontsize=11, pad=14)

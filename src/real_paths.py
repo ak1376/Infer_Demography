@@ -85,7 +85,11 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
              if isinstance(v, (int, float))}
     fix_label = ("_fix-" + "-".join(f"{k}-{v:g}" for k, v in fixed.items())) if fixed else ""
     proj_label = f"_{proj_tag}" if proj else ""
-    fit_root = f"experiments/{model}/real_{data_label}{excl_label}{proj_label}{fix_label}"
+    # experiments_root (default "experiments"): top folder for the real-data
+    # side -- fits, calibration, bootstrap -- e.g. "experiments_neutral" for a
+    # second set of trained models kept next to the first.
+    exp_root = str(cfg.get("experiments_root") or "experiments").rstrip("/")
+    fit_root = f"{exp_root}/{model}/real_{data_label}{excl_label}{proj_label}{fix_label}"
 
     data_settings = {
         "trim_region": trim,
