@@ -193,7 +193,9 @@ REAL_TOP_K    = int(CFG.get("real_top_k", TOP_K))
 # real_predict_modeling_dir config override -- so real-data predictions can
 # be compared with/without FIM and SFS-residual features. Each variant's
 # outputs live under their own prediction_{variant}/ dir.
-REAL_PRED_ROOT = f"{REAL_FIT_ROOT}/prediction_{{variant}}"
+# MODELING_SUFFIX ("_maxr<value>" with ld_max_r set, see rules/common.smk) keeps
+# predictions from truncated-LD models apart from full-range ones.
+REAL_PRED_ROOT = f"{REAL_FIT_ROOT}/prediction_{{variant}}{MODELING_SUFFIX}"
 
 def _real_modeling_dir(variant):
     return real_side_modeling_dir(variant)
@@ -984,7 +986,7 @@ rule combine_results_real:
             for eng in RESIDUAL_ENGINES
         ],
     output:
-        combo = f"{REAL_INF_ROOT}/all_inferences.pkl",
+        combo = f"{REAL_INF_ROOT}/{all_inferences_name(CFG)}",
     run:
         import pickle, pathlib
         from src.combine_payloads import build_fim_payload, build_residual_payload
@@ -1024,6 +1026,11 @@ rule combine_results_real:
 # modeling_<variant>_maxr<value>/, the models trained on truncated simulation
 # fits -- so the real fit and the trained models always use the same r range.
 
+def _variant_uses(variant, what):
+    """True if {variant}'s features include "fim" or "residuals" (VARIANT_FEATURE_FLAGS)."""
+    flag = {"fim": "--use-fim-features true", "residuals": "--use-residuals true"}[what]
+    return flag in VARIANT_FEATURE_FLAGS.get(variant, "")
+
 rule build_real_prediction_dataset:
     input:
         cfg            = EXP_CFG,
@@ -1032,18 +1039,21 @@ rule build_real_prediction_dataset:
         ld             = REAL_LD_FIT,
         train_features = lambda w: _real_train_features(w.variant),
         empirical_norm_stats = lambda w: _real_empirical_norm_stats(w.variant),
+        # Only the variants whose features include FIM / SFS residuals need
+        # those files (wo_FIM_* / *_wo_SFSresids don't), so a variant that
+        # doesn't use them never forces them to be regenerated.
         fims = lambda w: [
             f"{REAL_INF_ROOT}/fim/{eng}.fim.npy"
             for eng in FIM_ENGINES
-        ],
+        ] if _variant_uses(w.variant, "fim") else [],
         resid_vecs = lambda w: [
             f"{REAL_INF_ROOT}/sfs_residuals/{eng}/{_resid_vector_fname()}"
             for eng in RESIDUAL_ENGINES
-        ],
+        ] if _variant_uses(w.variant, "residuals") else [],
         resid_meta = lambda w: [
             f"{REAL_INF_ROOT}/sfs_residuals/{eng}/meta.json"
             for eng in RESIDUAL_ENGINES
-        ],
+        ] if _variant_uses(w.variant, "residuals") else [],
     output:
         feats = f"{REAL_PRED_ROOT}/real_features_df.pkl",
         raw   = f"{REAL_PRED_ROOT}/real_features_raw_df.pkl",
@@ -1054,7 +1064,7 @@ rule build_real_prediction_dataset:
         # unsubstituted "{variant}" text; params (unlike input/output) don't
         # get auto-filled from wildcards, so this must build the real path
         # from w.variant directly.
-        out_dir      = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}",
+        out_dir      = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}{MODELING_SUFFIX}",
         ld_engine_subdir = REAL_LD_ENGINE,
     threads: 1
     shell:
@@ -1093,7 +1103,7 @@ rule predict_real_data:
         json = f"{REAL_PRED_ROOT}/predictions_{{model_key}}.json",
         csv  = f"{REAL_PRED_ROOT}/predictions_{{model_key}}.csv",
     params:
-        out_prefix = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}/predictions_{w.model_key}",
+        out_prefix = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}{MODELING_SUFFIX}/predictions_{w.model_key}",
     threads: 1
     shell:
         r"""
@@ -1129,7 +1139,7 @@ rule shap_real_data:
         csv  = f"{REAL_PRED_ROOT}/shap_values_{{model_key}}.csv",
         png  = f"{REAL_PRED_ROOT}/shap_summary_{{model_key}}.png",
     params:
-        out_dir = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}",
+        out_dir = lambda w: f"{REAL_FIT_ROOT}/prediction_{w.variant}{MODELING_SUFFIX}",
     threads: 1
     shell:
         r"""

@@ -24,6 +24,9 @@ Layout (e.g. trimmed data, Chr3L, 100 kb windows):
         runs/, inferences/                                 combined-autosome SFS fits (+ pooled MomentsLD)
         {chrom}/runs/, {chrom}/inferences/                 per-arm fits
             inferences/moments/, inferences/MomentsLD_100kb/
+    With "ld_max_r" set, the MomentsLD fit folders gain _maxr<value>
+    (MomentsLD_100kb_maxr3e-05/), as do the per-variant prediction_<variant>/
+    and calibration_<variant>/ folders in the rules (see src/ld_paths.py).
 """
 from __future__ import annotations
 
@@ -31,6 +34,8 @@ import argparse
 import json
 from pathlib import Path
 from typing import Any, Dict
+
+from src.ld_paths import maxr_tag
 
 DROSO_BASE_DIR = "real_data_analysis/data/drosophila"
 PSEUDODIPLOID_SEED = 42
@@ -73,8 +78,14 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
     excl_label = f"_{excl_tag}" if excl else ""
     tags = excl_label
     ld_name = f"{_arms_label(arms)}_{win}{tags}"
-    ld_engine_arm = f"MomentsLD_{win}{tags}"              # per-arm fit subdir
-    ld_engine = f"MomentsLD_{ld_name}"                        # pooled fit subdir
+    # The MomentsLD *fit* folders (not the LD stats, which keep every r bin)
+    # carry "_maxr<value>" when the config sets ld_max_r (src/ld_paths.py), so
+    # truncated real fits never land on top of full-range ones -- same rule as
+    # the simulation side. Unset reproduces the original names exactly.
+    mtag = maxr_tag(cfg)
+    fit_sfx = f"_{mtag}" if mtag else ""
+    ld_engine_arm = f"MomentsLD_{win}{tags}{fit_sfx}"         # per-arm fit subdir
+    ld_engine = f"MomentsLD_{ld_name}{fit_sfx}"               # pooled fit subdir
 
     # Fits depend on which samples went into the SFS/LD, so the exclusion is
     # part of the fit folder name, e.g. real_trimmed_excl-FR217-FR361. Fits

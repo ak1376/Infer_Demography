@@ -60,30 +60,43 @@ if len(REAL_ARMS) == 1 and REAL_POOLING_MODE == "individual":
 else:
     CALIB_REAL_LD = f"{REAL_LD_ROOT}/means.varcovs.pkl"
 
+# With ld_max_r set, every calibration set built from truncated MomentsLD
+# results gets MODELING_SUFFIX ("_maxr<value>", rules/common.smk):
+# calibration_<variant>_maxr3e-05/<model>/ and calibration_engine_fits/momentsLD_maxr3e-05/.
+# moments/dadi engine-fit sets don't depend on the LD fit, so they stay untagged.
+def _engine_set_name(engine):
+    return f"{engine}{MODELING_SUFFIX}" if engine == "momentsLD" else engine
+
 wildcard_constraints:
-    cset = (r"calibration_(?:" + "|".join(VARIANT_FEATURE_FLAGS) + r")/(?:" + "|".join(MODEL_KEYS) + r")"
-            + r"|calibration_engine_fits/(?:" + "|".join(CALIB_ENGINE_FITS) + r")"),
+    cset = (r"calibration_(?:" + "|".join(VARIANT_FEATURE_FLAGS) + r")" + re.escape(MODELING_SUFFIX)
+            + r"/(?:" + "|".join(MODEL_KEYS) + r")"
+            + r"|calibration_engine_fits/(?:" + "|".join(re.escape(_engine_set_name(e)) for e in CALIB_ENGINE_FITS) + r")"),
 
 
 def calib_set(source, variant="wo_FIM_wo_SFSresids"):
     """{cset} for a source name: a trained model key or an engine fit."""
     if source in CALIB_ENGINE_FITS:
-        return f"calibration_engine_fits/{source}"
-    return f"calibration_{variant}/{source}"
+        return f"calibration_engine_fits/{_engine_set_name(source)}"
+    return f"calibration_{variant}{MODELING_SUFFIX}/{source}"
 
 
 def _cset_parts(cset):
     """-> (source, variant or None)"""
     head, source = cset.split("/", 1)
     if head == "calibration_engine_fits":
+        if MODELING_SUFFIX and source.endswith(MODELING_SUFFIX):
+            source = source[: -len(MODELING_SUFFIX)]
         return source, None
-    return source, head[len("calibration_"):]
+    variant = head[len("calibration_"):]
+    if MODELING_SUFFIX:
+        variant = variant[: -len(MODELING_SUFFIX)]
+    return source, variant
 
 
 def _cset_estimates(w):
     source, variant = _cset_parts(w.cset)
     if variant is not None:
-        return f"{REAL_FIT_ROOT}/prediction_{variant}/predictions_{source}.json"
+        return f"{REAL_FIT_ROOT}/prediction_{variant}{MODELING_SUFFIX}/predictions_{source}.json"
     if source == "momentsLD":
         return REAL_LD_FIT                     # see real_data_rules.smk
     return f"{REAL_INF_ROOT}/{source}/best_fit.pkl"
@@ -93,7 +106,7 @@ def _cset_coverage_predictions(w):
     source, variant = _cset_parts(w.cset)
     if CFG.get("engine") != "slim" or CALIB_COVERAGE != "predicted" or variant is not None:
         return []
-    return [f"{REAL_FIT_ROOT}/prediction_{CALIB_COVERAGE_VARIANT}/predictions_{CALIB_COVERAGE_FROM}.json"]
+    return [f"{REAL_FIT_ROOT}/prediction_{CALIB_COVERAGE_VARIANT}{MODELING_SUFFIX}/predictions_{CALIB_COVERAGE_FROM}.json"]
 
 
 def _cset_reps(w, path):

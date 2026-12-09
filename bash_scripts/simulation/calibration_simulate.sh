@@ -49,7 +49,7 @@ if [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]]; then
 fi
 
 REP="$SLURM_ARRAY_TASK_ID"
-TARGET="${REAL_FIT_ROOT}/calibration_${VARIANT}/${MODEL_KEY}/replicate_${REP}/SFS.pkl"
+TARGET="${REAL_FIT_ROOT}/calibration_${VARIANT}${MODELING_SUFFIX}/${MODEL_KEY}/replicate_${REP}/SFS.pkl"
 
 echo "MODEL=$MODEL  VARIANT=$VARIANT  MODEL_KEY=$MODEL_KEY  replicate=$REP"
 echo "Target: $TARGET"

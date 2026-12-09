@@ -46,7 +46,7 @@ N_REPS=$(jq -r '.calibration_n_replicates // 20' "$CFG")
 RESTARTS="${BOOT_RESTARTS:-$(jq -r '.num_optimizations' "$CFG")}"
 VARIANT="${BOOT_VARIANT:-wo_FIM_wo_SFSresids}"
 MODEL_KEY="${BOOT_MODEL_KEY:-xgboost}"
-BOOT_DIR="${REAL_FIT_ROOT}/calibration_${VARIANT}/${MODEL_KEY}/bootstrap"
+BOOT_DIR="${REAL_FIT_ROOT}/calibration_${VARIANT}${MODELING_SUFFIX}/${MODEL_KEY}/bootstrap"
 
 run_smk() {
     snakemake --snakefile "$ROOT/calibration_bootstrap.smk" --directory "$ROOT" \

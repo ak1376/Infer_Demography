@@ -106,7 +106,7 @@ MODEL_KEYS = [f"linear_{r}" for r in REG_TYPES] + ["random_forest", "xgboost"]
 # With "ld_max_r" set, modeling folders are modeling_<variant>_maxr<value>
 # (models trained on truncated-r MomentsLD fits); unset, plain
 # modeling_<variant>. See src/ld_paths.py.
-from src.ld_paths import modeling_suffix
+from src.ld_paths import modeling_suffix, all_inferences_name
 MODELING_SUFFIX = modeling_suffix(CFG)
 TRAINED_MODEL_DIR = f"experiments/{MODEL}/modeling_{{variant}}{MODELING_SUFFIX}/{{model_key}}"
 

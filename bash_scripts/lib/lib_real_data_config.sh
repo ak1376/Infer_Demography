@@ -31,6 +31,9 @@ load_real_data_config() {
     # Every path comes from src/real_paths.py -- the same module the
     # Snakefile imports -- so the two can't drift apart.
     eval "$(cd "$ROOT" && python -m src.real_paths --config "$cfg" --shell)"
+    # "_maxr<value>" when the config sets ld_max_r, else "" (src/ld_paths.py):
+    # tags prediction_<variant>/ and calibration_<variant>/ like the Snakemake rules.
+    MODELING_SUFFIX=$(cd "$ROOT" && python3 src/ld_paths.py "$cfg" modeling_suffix)
     REAL_RUN_ROOT_CHROM_TMPL="${REAL_RUN_ROOT_CHROM//\{chrom\}/\{arm\}}"
     REAL_INF_ROOT_CHROM_TMPL="${REAL_INF_ROOT_CHROM//\{chrom\}/\{arm\}}"
 }

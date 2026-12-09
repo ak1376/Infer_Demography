@@ -35,7 +35,7 @@ load_real_data_config "$CFG"   # sets MODEL, REAL_FIT_ROOT, ...
 VARIANT="${VARIANT:-wo_FIM_wo_SFSresids}"
 MODEL_KEY="${MODEL_KEY:-xgboost}"
 
-TARGET="${REAL_FIT_ROOT}/calibration_${VARIANT}/${MODEL_KEY}/ppc/calibration_ld_ppc.pdf"
+TARGET="${REAL_FIT_ROOT}/calibration_${VARIANT}${MODELING_SUFFIX}/${MODEL_KEY}/ppc/calibration_ld_ppc.pdf"
 
 echo "MODEL=$MODEL  VARIANT=$VARIANT  MODEL_KEY=$MODEL_KEY"
 echo "Target: $TARGET"

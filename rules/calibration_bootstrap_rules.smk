@@ -76,7 +76,8 @@ if not 1 <= BOOT_N_REPS <= _N_CALIB_REPS:
 BOOT_REPS = list(range(BOOT_N_REPS))
 
 # Inputs (read-only): the calibration replicates real_data.smk simulated.
-CALIB_DIR = f"{REAL_FIT_ROOT}/calibration_{{variant}}/{{model_key}}"
+# MODELING_SUFFIX: "_maxr<value>" with ld_max_r set (same folders run_calibration.sh uses).
+CALIB_DIR = f"{REAL_FIT_ROOT}/calibration_{{variant}}{MODELING_SUFFIX}/{{model_key}}"
 CALIB_REP = f"{CALIB_DIR}/replicate_{{rep}}"
 # Outputs.
 BOOT_DIR = f"{CALIB_DIR}/bootstrap"

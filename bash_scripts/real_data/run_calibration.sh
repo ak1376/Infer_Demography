@@ -71,8 +71,9 @@ ENGINE=$(jq -r '.engine' "$CFG")
 KEEP_TREES=$(jq -r 'if .calibration_keep_trees == false then 0 else 1 end' "$CFG")
 
 case "$SOURCE" in
-    moments|dadi|momentsLD) IS_ENGINE_FIT=1; CSET="calibration_engine_fits/$SOURCE" ;;
-    *)                      IS_ENGINE_FIT=0; CSET="calibration_${VARIANT}/$SOURCE" ;;
+    moments|dadi)           IS_ENGINE_FIT=1; CSET="calibration_engine_fits/$SOURCE" ;;
+    momentsLD)              IS_ENGINE_FIT=1; CSET="calibration_engine_fits/${SOURCE}${MODELING_SUFFIX}" ;;
+    *)                      IS_ENGINE_FIT=0; CSET="calibration_${VARIANT}${MODELING_SUFFIX}/$SOURCE" ;;
 esac
 CDIR="${REAL_FIT_ROOT}/${CSET}"
 

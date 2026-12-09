@@ -69,7 +69,7 @@ MODEL_KEYS=(
 echo "MODEL=$MODEL"
 
 for variant in "${MODELING_VARIANTS[@]}"; do
-    REAL_PRED_ROOT="${REAL_FIT_ROOT}/prediction_${variant}"
+    REAL_PRED_ROOT="${REAL_FIT_ROOT}/prediction_${variant}${MODELING_SUFFIX}"
     MODELING_DIR="experiments/${MODEL}/modeling_${variant}${MODELING_SUFFIX}"
 
     echo "[$variant] Building real prediction dataset -> ${REAL_PRED_ROOT}/real_features_df.pkl"
