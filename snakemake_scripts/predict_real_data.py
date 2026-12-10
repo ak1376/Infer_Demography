@@ -53,6 +53,7 @@ def main() -> None:
 
     cfg = json.loads(args.config.read_text())
     mu, sigma = fx.prior_stats(cfg["priors"])
+    cov_mu, cov_sigma = fx.coverage_stats(cfg)
 
     obj = _load_pickle(args.model_obj)
     if not isinstance(obj, dict) or "model" not in obj:
@@ -88,17 +89,20 @@ def main() -> None:
     if pred_norm.ndim == 1:
         pred_norm = pred_norm.reshape(1, -1)
 
-    # de-normalize back to physical units. mu/sigma are in log10-space (see
-    # fx.prior_stats -- these params are sampled log-uniformly), so this is
-    # the inverse of fx.normalise_df's log10(value)-then-z-score: undo the
-    # z-score, then undo the log10. (bgs_target_coverage_frac has no prior,
-    # so it was never normalized in training -> leave as-is)
+    # de-normalize back to physical units, inverting fx.normalise_df:
+    #  - demographic params: mu/sigma are in log10-space (fx.prior_stats --
+    #    sampled log-uniformly), so undo the z-score, then undo the log10.
+    #  - bgs_target_coverage_frac: linear z-score (fx.coverage_stats --
+    #    sampled linearly-uniformly), so just undo the z-score; the result is
+    #    a raw coverage fraction. (msprime configs: never normalized -> as-is.)
     rows = []
     for j, p in enumerate(targ_order):
         base = fx.base_param(p)
         norm_val = float(pred_norm[0, j])
         if base in mu:
             phys_val = 10 ** (norm_val * sigma[base] + mu[base])
+        elif p in cov_mu:
+            phys_val = norm_val * cov_sigma[p] + cov_mu[p]
         else:
             phys_val = norm_val
         rows.append({"parameter": p, "prediction": phys_val,

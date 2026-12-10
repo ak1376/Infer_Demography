@@ -54,10 +54,11 @@ def expected_sfs_dadi(
     sampled_demes: List[str],
     haploid_sizes: List[int],
     demo_model,
-    mutation_rate: float,
-    sequence_length: int,
+    theta: float,
     pts: List[int],
 ):
+    """theta * (dadi theta=1 SFS). dadi.Spectrum.from_demes extrapolates over
+    the pts list (make_extrap_func internally), as the inference does."""
     import dadi
 
     p_dict = dict(zip(param_names, params_in_order))
@@ -69,11 +70,7 @@ def expected_sfs_dadi(
         sampled_demes=sampled_demes,
         pts=pts,
     )
-
-    # Convention: first parameter in param_names is N_ANC (as in your pipeline)
-    theta = 4 * p_dict[param_names[0]] * mutation_rate * sequence_length
-    fs *= theta
-    return fs
+    return fs * theta
 
 
 def expected_sfs_moments(
@@ -82,21 +79,35 @@ def expected_sfs_moments(
     sampled_demes: List[str],
     haploid_sizes: List[int],
     demo_model,
-    mutation_rate: float,
-    genome_length: int,
+    theta: float,
 ):
     import moments
 
     p_dict = dict(zip(param_names, params_in_order))
     graph = demo_model(p_dict)
 
-    theta = 4 * p_dict[param_names[0]] * mutation_rate * genome_length
     return moments.Spectrum.from_demes(
         graph,
         sample_sizes=haploid_sizes,
         sampled_demes=sampled_demes,
         theta=theta,
     )
+
+
+def dadi_pts_l(haploid_sizes: List[int], cfg: dict, *, real: bool) -> List[int]:
+    """
+    The pts grid the dadi fit itself used, so residuals are taken against the
+    same extrapolated expected SFS that was maximized:
+      - sims: src/dadi_inference.py -> n_max_hap + pts_base (default [10, 20, 30])
+      - real: src/dadi_inference_real._choose_pts_l -> cfg["pts_l"] if given,
+              else n_max_hap + pts_base (default [40, 50, 60])
+    n_max_hap is 2 * the largest diploid sample size, as in both fitters.
+    """
+    if real and cfg.get("pts_l") is not None:
+        return [int(x) for x in cfg["pts_l"]]
+    pts_base = cfg.get("pts_base", [40, 50, 60] if real else [10, 20, 30])
+    n_max_hap = max(2 * (int(n) // 2) for n in haploid_sizes)
+    return [int(n_max_hap + int(p)) for p in pts_base]
 
 
 # ------------------ IO utils ------------------
@@ -131,16 +142,31 @@ def _best_idx_from_ll_list(ll_list: List[float]) -> int:
     return int(np.argmax(np.asarray(ll_list, dtype=float)))
 
 
+def _theta_hat_at(obj: dict, idx: int | None) -> float | None:
+    """theta_hat saved by the REAL-data fitters (theta profiled out); None for sims."""
+    th = obj.get("theta_hat")
+    if th is None:
+        return None
+    if isinstance(th, (list, tuple, np.ndarray)):
+        th = th[idx or 0]
+    th = float(th)
+    if not np.isfinite(th) or th <= 0:
+        raise ValueError(f"best fit has a non-positive/non-finite theta_hat ({th}).")
+    return th
+
+
 def load_best_params_from_inference(
     method_dir: Path, param_names: List[str]
-) -> Tuple[Dict[str, float], float | None, str]:
+) -> Tuple[Dict[str, float], float | None, float | None, str]:
     """
     Accept:
       - best_fit.pkl   with {'best_params': dict,       'best_ll': float}
       - best_fit.pkl   with {'best_params': list[dict], 'best_ll': list[float]}
       - fit_params.pkl (older name of the aggregated sim fit, same schema)
     best_fit.pkl wins when both exist, so a stale fit_params.pkl is ignored.
-    Returns: (best_params_dict_filtered, best_ll_or_None, which_file_used)
+    Real-data fits also carry 'theta_hat' (scalar or list aligned with best_ll).
+    Returns: (best_params_dict_filtered, best_ll_or_None, theta_hat_or_None,
+              which_file_used)
     """
     for fname in ("best_fit.pkl", "fit_params.pkl"):
         path = method_dir / fname
@@ -159,7 +185,7 @@ def load_best_params_from_inference(
                     best_ll = float(obj["best_ll"])
                 except Exception:
                     best_ll = None
-            return pd, best_ll, fname
+            return pd, best_ll, _theta_hat_at(obj, None), fname
 
         # Case B: best_params is list of dicts
         if isinstance(obj.get("best_params"), list):
@@ -181,7 +207,7 @@ def load_best_params_from_inference(
                     best_ll = float(obj["best_ll"][idx])
                 except Exception:
                     best_ll = None
-            return pd, best_ll, fname
+            return pd, best_ll, _theta_hat_at(obj, idx), fname
 
     raise FileNotFoundError(f"No fit params found under {method_dir} (looked for fit_params.pkl/best_fit.pkl)")
 
@@ -256,11 +282,6 @@ def _diploid_sample_sizes_from_cfg(cfg: dict) -> Dict[str, int]:
     else:
         raise KeyError("Config must provide 'sample_sizes' or 'num_samples'.")
     return {str(k): int(v) for k, v in d.items()}
-
-
-def _auto_pts_from_haploid_sizes(haploid_sizes: List[int]) -> List[int]:
-    n_max_hap = int(max(haploid_sizes))
-    return [n_max_hap + 20, n_max_hap + 40, n_max_hap + 60]
 
 
 def collapse_sfs_bins(sfs: np.ndarray, n_bins: int) -> np.ndarray:
@@ -425,7 +446,9 @@ def main():
 
         # Load best params
         method_dir = args.inference_dir / mode
-        best_params_dict, best_ll, which = load_best_params_from_inference(method_dir, param_names)
+        best_params_dict, best_ll, theta_hat, which = load_best_params_from_inference(
+            method_dir, param_names
+        )
 
         # Fill missing params with prior midpoint
         def prior_mid(p: str) -> float:
@@ -438,19 +461,35 @@ def main():
         }
         best_vec = [full_best[p] for p in param_names]
 
+        # theta of the expected SFS the fit actually maximized:
+        #  - REAL data: theta is profiled out during the fit and saved as
+        #    theta_hat (src/{moments,dadi}_inference_real.py); use it directly.
+        #    Rebuilding it as 4*N_ANC*mu*L would be wrong: the saved N_ANC is
+        #    theta_hat / (4*mu*L_real) with the real callable length and no
+        #    simulation_kept_fraction, so that formula gives
+        #    theta_hat * kept_fraction * (sequence_length / L_real).
+        #  - SIMS: theta is fixed at 4*N_ANC*mu*L (first param is N_ANC), with
+        #    the same mu (x simulation_kept_fraction) and L as the fitters.
+        real_fit = theta_hat is not None
+        if real_fit:
+            theta = float(theta_hat)
+            theta_source = "theta_hat (profiled real-data fit)"
+        else:
+            theta = 4.0 * float(full_best[param_names[0]]) * mu * L
+            theta_source = f"4*{param_names[0]}*mu*L"
+        print(f"[{mode}] theta={theta:.6g} from {theta_source}")
+
         # Build fitted SFS
+        pts = None
         if mode == "dadi":
-            pts = cfg.get("pts", None)
-            if pts is None:
-                pts = _auto_pts_from_haploid_sizes(haploid_sizes)
+            pts = dadi_pts_l(haploid_sizes, cfg, real=real_fit)
             fitted = expected_sfs_dadi(
                 best_vec,
                 param_names,
                 sampled_demes,
                 haploid_sizes,
                 demo_func,
-                mu,
-                L,
+                theta,
                 pts,
             )
         else:
@@ -460,8 +499,7 @@ def main():
                 sampled_demes,
                 haploid_sizes,
                 demo_func,
-                mu,
-                L,
+                theta,
             )
 
         # If observed is folded, fold fitted to match
@@ -561,6 +599,9 @@ def main():
             "param_order": param_names,
             "best_params": full_best,
             "best_ll": best_ll,
+            "theta": theta,
+            "theta_source": theta_source,
+            "dadi_pts_l": pts,
             "fit_source_file": which,
             "fit_dir": str(method_dir),
             "observed_source": str(args.observed_sfs),

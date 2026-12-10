@@ -98,7 +98,7 @@ TRAIN_THREADS = {"linear": 2, "random_forest": 8, "xgboost": 4}
 def _model_family(model_key):
     return "linear" if model_key.startswith("linear_") else model_key
 
-def _model_flags(w):
+def _model_flags(w, threads):
     if w.model_key.startswith("linear_"):
         reg = w.model_key[len("linear_"):]
         opts = config["linear"].get(reg, {})
@@ -108,7 +108,11 @@ def _model_flags(w):
             f"--l1_ratio {opts.get('l1_ratio', 0.5)}",
             "--do_grid_search" if opts.get("grid_search", False) else "",
         ]).strip()
-    return _rf_opt_flags() if w.model_key == "random_forest" else _xgb_opt_flags()
+    if w.model_key == "random_forest":
+        return _rf_opt_flags()
+    # XGB gets the rule's actual thread count, so every fit uses exactly the
+    # cores Snakemake reserved for the job (no more, no fewer).
+    return f"{_xgb_opt_flags()} --n_jobs {threads}".strip()
 
 wildcard_constraints:
     model_key = "|".join(MODEL_KEYS),
@@ -131,7 +135,7 @@ rule train_model:
     params:
         script    = lambda w: TRAIN_SCRIPTS[_model_family(w.model_key)],
         model_dir = lambda w: TRAINED_MODEL_DIR.format(variant=w.variant, model_key=w.model_key),
-        flags     = _model_flags,
+        flags     = lambda w, threads: _model_flags(w, threads),
     threads: lambda w: TRAIN_THREADS[_model_family(w.model_key)]
     benchmark:
         "benchmarks/train_model_{variant}_{model_key}.tsv"

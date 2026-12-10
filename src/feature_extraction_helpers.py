@@ -116,6 +116,39 @@ def prior_stats(
     return mu, sigma
 
 
+def coverage_stats(
+    cfg: Dict,
+) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """
+    LINEAR z-score stats for BGS_COVERAGE_COL, keyed by that exact column name.
+
+    Unlike the demographic priors, coverage is sampled linearly-uniformly
+    (src.simulation.sample_coverage_percent: rng.uniform(lo, hi) on
+    selection.coverage_percent, in percent) and stored as a fraction, so
+    mu=(lo+hi)/200 and sigma=(hi-lo)/(100*sqrt(12)), applied to the raw
+    fraction (no log10). Pass the result to normalise_df's emp_mu/emp_sigma
+    (its linear, exact-column-name path); invert with value*sigma + mu.
+
+    Only engine='slim' samples coverage. For msprime the column is a constant
+    0.0 (see read_bgs_target_coverage_frac), so this returns empty dicts and
+    the column is left as-is.
+    """
+    if cfg.get("engine") != "slim":
+        return {}, {}
+    bounds = (cfg.get("selection") or {}).get("coverage_percent")
+    if bounds is None:
+        return {}, {}
+    lo, hi = float(bounds[0]) / 100.0, float(bounds[1]) / 100.0
+    if hi <= lo:
+        raise ValueError(
+            f"selection.coverage_percent must have low < high; got {bounds}."
+        )
+    return (
+        {BGS_COVERAGE_COL: (lo + hi) / 2.0},
+        {BGS_COVERAGE_COL: (hi - lo) / np.sqrt(12.0)},
+    )
+
+
 def base_param(col: str) -> str:
     """
     Strip tool prefix and optional _rep_ suffix to obtain the base parameter name.
@@ -150,10 +183,9 @@ def normalise_df(
     computed once from the training split by empirical_stats_for_prefixes()
     and reused for tune/val/real-data rows so all of them share one scale.
 
-    If you want BGS coverage normalized, add e.g.
-      priors["bgs_target_coverage_frac"] = [1e-3, 1.0]
-    so it appears in mu/sigma (bounds must be strictly positive -- see
-    prior_stats -- since this z-scores log10(value), not value itself).
+    BGS coverage is linearly-uniformly sampled, so do NOT add it to priors
+    (that path z-scores log10(value)). Normalize it linearly instead by
+    passing coverage_stats(cfg) as emp_mu/emp_sigma.
     """
     out = df.copy()
     for col in out.columns:
@@ -552,7 +584,7 @@ def filter_extreme_outliers(
       - outside prior bounds (with tol) AND |z|>zmax
 
     Note: This only considers columns whose base_param(col) is present in priors.
-    So BGS_COVERAGE_COL is ignored unless you add it to priors.
+    So BGS_COVERAGE_COL is ignored (it is a target, not a demographic param).
     """
 
     def _parse_tool_rep(col: str) -> Tuple[str, Optional[int]]:
@@ -1119,7 +1151,13 @@ def build_modeling_datasets(
     )
 
     feat_norm_df = normalise_df(feat_df, mu, sigma, emp_mu=emp_mu, emp_sigma=emp_sigma)
-    targ_norm_df = normalise_df(targ_df, mu, sigma)
+    # Demographic targets: log10 z-score from the priors. BGS coverage target:
+    # LINEAR z-score from selection.coverage_percent (it is sampled linearly-
+    # uniformly; see coverage_stats). predict_real_data.py inverts both.
+    cov_mu, cov_sigma = coverage_stats(cfg_raw)
+    targ_norm_df = normalise_df(
+        targ_df, mu, sigma, emp_mu=cov_mu, emp_sigma=cov_sigma
+    )
 
     write_dataset_pickles(
         datasets_dir=datasets_dir,

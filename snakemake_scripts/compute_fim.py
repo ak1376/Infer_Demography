@@ -69,6 +69,33 @@ def _fit_param_keys(fit_blob: dict) -> set:
     return set()
 
 
+def _best_idx(fit_blob: dict) -> int | None:
+    """Index of the best-ll entry for list-form fits (None for single-dict fits)."""
+    bp, ll = fit_blob.get("best_params"), fit_blob.get("best_ll")
+    if not isinstance(bp, list):
+        return None
+    if isinstance(ll, list) and len(ll) == len(bp):
+        return int(np.argmax(np.array(ll, dtype=float)))
+    return 0
+
+
+def _theta_hat_from_fit(fit_blob: dict) -> float | None:
+    """
+    theta_hat saved by the REAL-data fitters (theta profiled out; see
+    src/{moments,dadi}_inference_real.py), at the same entry as the best
+    params. None for simulation fits, which fix theta = 4*N_ANC*mu*L.
+    """
+    th = fit_blob.get("theta_hat")
+    if th is None:
+        return None
+    if isinstance(th, (list, tuple, np.ndarray)):
+        th = th[_best_idx(fit_blob) or 0]
+    th = float(th)
+    if not np.isfinite(th) or th <= 0:
+        raise ValueError(f"best fit has a non-positive/non-finite theta_hat ({th}).")
+    return th
+
+
 def _best_params_from_fit_any(fit_blob: dict, param_order: list[str]) -> np.ndarray:
     """
     Support both formats:
@@ -88,14 +115,7 @@ def _best_params_from_fit_any(fit_blob: dict, param_order: list[str]) -> np.ndar
     # Case A: list with (optional) best_ll list
     if isinstance(fit_blob.get("best_params"), list):
         params_list = fit_blob["best_params"]
-        if (
-            "best_ll" in fit_blob
-            and isinstance(fit_blob["best_ll"], list)
-            and len(fit_blob["best_ll"]) == len(params_list)
-        ):
-            idx = int(np.argmax(np.array(fit_blob["best_ll"], dtype=float)))
-        else:
-            idx = 0
+        idx = _best_idx(fit_blob)
         pd = {k: float(v) for k, v in params_list[idx].items()}
         return np.array([pd[p] for p in param_order], dtype=float)
 
@@ -115,12 +135,20 @@ def _diploid_sample_sizes_from_cfg(cfg: dict) -> Dict[str, int]:
     )
 
 
-def _auto_pts_from_samples(sample_sizes: Dict[str, int]) -> List[int]:
+def _fit_pts_l(sfs, cfg: dict, *, real: bool) -> List[int]:
     """
-    For dadi: choose pts based on largest haploid sample size.
+    The pts grid the dadi fit itself used, so the FIM is the curvature of the
+    same extrapolated likelihood that was maximized:
+      - sims: src/dadi_inference.py -> n_max_hap + pts_base (default [10, 20, 30])
+      - real: src/dadi_inference_real._choose_pts_l -> cfg["pts_l"] if given,
+              else n_max_hap + pts_base (default [40, 50, 60])
+    n_max_hap = 2 * the largest diploid size from the SFS shape, as in both fitters.
     """
-    n_max_hap = max(2 * n for n in sample_sizes.values())
-    return [n_max_hap + 20, n_max_hap + 40, n_max_hap + 60]
+    if real and cfg.get("pts_l") is not None:
+        return [int(x) for x in cfg["pts_l"]]
+    pts_base = cfg.get("pts_base", [40, 50, 60] if real else [10, 20, 30])
+    n_max_hap = max(2 * ((int(dim) - 1) // 2) for dim in np.shape(sfs))
+    return [int(n_max_hap + int(p)) for p in pts_base]
 
 
 # ------------------ CLI ------------------
@@ -172,6 +200,21 @@ def main():
         print(f"[INFO] excluding non-inferred params from FIM: {dropped}")
     theta = _best_params_from_fit_any(fit_blob, param_order)
 
+    # Expected SFS scale: fisher_info_sfs uses 4 * N0 * mu * L (N0 = first param).
+    #  - SIMS: mu (x simulation_kept_fraction) and L from the config, as the fitters.
+    #  - REAL: the fit profiled theta out and saved theta_hat, defining
+    #    N_ANC = theta_hat / (4 * mu * L_real) (real callable length, no kept
+    #    fraction). The sim-config mu*L would instead give theta_hat *
+    #    kept_fraction * (sequence_length / L_real). Pick mu so the product is
+    #    exactly theta_hat at the best fit, keeping theta tied to N_ANC as in
+    #    the real fit's own parameterization.
+    theta_hat = _theta_hat_from_fit(fit_blob)
+    real_fit = theta_hat is not None
+    if real_fit:
+        mu = theta_hat / (4.0 * float(theta[0]) * L)
+        print(f"[INFO] real-data fit: scaling expected SFS to theta_hat={theta_hat:.6g} "
+              f"at the best fit ({param_order[0]}={float(theta[0]):.6g})")
+
     # dadi pts
     pts = "auto"
     if args.engine == "dadi":
@@ -181,7 +224,7 @@ def main():
                 raise SystemExit("--pts must be three integers or 'auto'")
             pts = xs
         else:
-            pts = _auto_pts_from_samples(_diploid_sample_sizes_from_cfg(cfg))
+            pts = _fit_pts_l(sfs, cfg, real=real_fit)
 
     # Compute observed Fisher Information
     info, cov, se, free_idx = observed_fim_theta(
@@ -201,7 +244,12 @@ def main():
     args.fim_npy.parent.mkdir(parents=True, exist_ok=True)
     np.save(args.fim_npy, info)
 
-    summary = {}
+    summary = {
+        "theta_at_best": float(4.0 * float(theta[0]) * mu * L),
+        "theta_source": "theta_hat (profiled real-data fit)" if real_fit
+                        else f"4*{param_order[0]}*mu*L",
+        "dadi_pts_l": pts if args.engine == "dadi" else None,
+    }
     try:
         w, _ = np.linalg.eigh(info)
         w = np.asarray(w, float)

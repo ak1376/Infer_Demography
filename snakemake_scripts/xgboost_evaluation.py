@@ -10,7 +10,7 @@ import time
 import inspect
 from pathlib import Path
 import sys
-from typing import Any, Dict, Tuple, List, Optional
+from typing import Any, Callable, Dict, Tuple, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -85,12 +85,6 @@ def _default_model_dir(exp_cfg: Dict[str, Any]) -> Path:
     return Path(f"experiments/{exp_cfg['demographic_model']}/modeling/xgboost")
 
 
-def _detect_outer_jobs(user: Optional[int], fallback: int = 1) -> int:
-    if user is not None:
-        return int(user)
-    return int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or fallback))
-
-
 def _set_thread_env_sane_defaults() -> None:
     # avoid oversubscription from BLAS / OpenMP
     os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -155,16 +149,7 @@ def plot_feature_importances_grid(
     plt.close(fig)
 
 
-# ------------------------ XGB version-adaptive early stopping ------------------------
-def _fit_supports_kwarg(est: XGBRegressor, kw: str) -> bool:
-    try:
-        sig = inspect.signature(est.fit)
-        return kw in sig.parameters
-    except Exception:
-        # extremely defensive: if we can't introspect, assume unsupported
-        return False
-
-
+# ------------------------ early stopping ------------------------
 def _fit_one_target(
     *,
     params: Dict[str, Any],
@@ -175,52 +160,30 @@ def _fit_one_target(
     early_stopping_rounds: Optional[int],
 ) -> XGBRegressor:
     """
-    Fit a single XGBRegressor. If early_stopping_rounds is set, uses whichever
-    API is supported by the installed xgboost:
-      - callbacks=... (newer)
-      - early_stopping_rounds=... (older)
-    """
-    est = XGBRegressor(**params)
+    Fit a single XGBRegressor, optionally early-stopped on TUNE.
 
+    early_stopping_rounds is a CONSTRUCTOR parameter (xgboost >= 1.6); fit()
+    no longer accepts it or callbacks (removed in 2.0). The previous
+    version-adaptive code passed it to fit(), found neither keyword on
+    xgboost 3.x, and silently trained all n_estimators with no early stopping
+    (best_iteration=None). After an early-stopped fit, predict() uses the
+    best iteration automatically.
+    """
     if early_stopping_rounds is None:
+        est = XGBRegressor(**params)
         est.fit(X_train, y_train_1d)
         return est
 
     if X_tune is None or y_tune_1d is None:
         raise ValueError("early_stopping_rounds requires TUNE data (X_tune/y_tune).")
 
-    eval_set = [(X_tune, y_tune_1d)]
-
-    # Prefer callbacks if supported
-    if _fit_supports_kwarg(est, "callbacks"):
-        # callbacks path (works on some versions)
-        callbacks = [
-            xgb.callback.EarlyStopping(
-                rounds=int(early_stopping_rounds), save_best=True
-            )
-        ]
-        est.fit(
-            X_train,
-            y_train_1d,
-            eval_set=eval_set,
-            verbose=False,
-            callbacks=callbacks,
+    est = XGBRegressor(**params, early_stopping_rounds=int(early_stopping_rounds))
+    est.fit(X_train, y_train_1d, eval_set=[(X_tune, y_tune_1d)], verbose=False)
+    if getattr(est, "best_iteration", None) is None:
+        raise RuntimeError(
+            "early_stopping_rounds is set but XGBoost did not record a "
+            "best_iteration; early stopping did not run."
         )
-        return est
-
-    # Fallback: early_stopping_rounds kw
-    fit_kwargs: Dict[str, Any] = {
-        "eval_set": eval_set,
-        "verbose": False,
-    }
-    if _fit_supports_kwarg(est, "early_stopping_rounds"):
-        fit_kwargs["early_stopping_rounds"] = int(early_stopping_rounds)
-
-    # Some versions want eval_metric passed to fit (even if also in params).
-    if _fit_supports_kwarg(est, "eval_metric") and ("eval_metric" in params):
-        fit_kwargs["eval_metric"] = params["eval_metric"]
-
-    est.fit(X_train, y_train_1d, **fit_kwargs)
     return est
 
 
@@ -229,28 +192,27 @@ def _fit_multioutput(
     base_params: Dict[str, Any],
     X_fit: np.ndarray,
     y_fit: np.ndarray,
-    outer_jobs: int,
     X_tune: Optional[np.ndarray],
     y_tune: Optional[np.ndarray],
     early_stopping_rounds: Optional[int],
     target_names: List[str],
+    after_target: Optional[Callable[[int, XGBRegressor], None]] = None,
+    verbose: bool = True,
 ) -> MultiOutputRegressor:
     """
-    - Without early stopping: use sklearn MultiOutputRegressor parallelism.
-    - With early stopping: fit one estimator per target (early stopping needs per-target eval_set).
-    """
-    if early_stopping_rounds is None:
-        base = XGBRegressor(**base_params)
-        model = MultiOutputRegressor(base, n_jobs=int(outer_jobs))
-        model.fit(X_fit, y_fit)
-        return model
+    One XGBRegressor per target, fitted one target at a time; each fit uses
+    base_params["n_jobs"] threads (= the rule's threads). Early stopping, if
+    set, uses that target's TUNE column as eval_set.
 
+    after_target(i, est), if given, runs after each target's fit; Optuna uses
+    it to report the running tune MSE and prune bad trials early (it may
+    raise optuna.TrialPruned).
+    """
     est_list: List[XGBRegressor] = []
     n_out = y_fit.shape[1]
 
     for i in range(n_out):
         lab = target_names[i] if i < len(target_names) else f"target_{i}"
-        print(f"[FIT+ES] target {i+1}/{n_out}: {lab}")
         t0 = time.perf_counter()
 
         est = _fit_one_target(
@@ -262,13 +224,14 @@ def _fit_multioutput(
             early_stopping_rounds=early_stopping_rounds,
         )
 
-        dt = time.perf_counter() - t0
-        best_iter = getattr(est, "best_iteration", None)
-        best_ntree = getattr(est, "best_ntree_limit", None)
-        print(
-            f"[FIT+ES]   elapsed={dt:.1f}s best_iteration={best_iter} best_ntree_limit={best_ntree}"
-        )
+        if verbose:
+            dt = time.perf_counter() - t0
+            best_iter = getattr(est, "best_iteration", None)
+            print(f"[FIT] target {i+1}/{n_out}: {lab}  elapsed={dt:.1f}s "
+                  f"best_iteration={best_iter}")
         est_list.append(est)
+        if after_target is not None:
+            after_target(i, est)
 
     # Wrap for consistent downstream API (.predict). n_jobs=1: the fits above
     # are already serial, so this wrapper is only used for .predict(), where
@@ -288,10 +251,10 @@ def optuna_tune_xgb_multioutput(
     n_trials: int,
     timeout_sec: Optional[int],
     seed: int,
-    outer_jobs: int,
     xgb_n_jobs: int,
     tree_method: str,
     early_stopping_rounds: Optional[int],
+    n_estimators_cap: int,
 ) -> Dict[str, Any]:
     try:
         import optuna
@@ -309,8 +272,13 @@ def optuna_tune_xgb_multioutput(
             "n_jobs": int(xgb_n_jobs),
             "random_state": int(seed),
             "verbosity": 0,
-            # search space
-            "n_estimators": trial.suggest_int("n_estimators", 200, 2000, step=200),
+            # search space. With early stopping the tree count is chosen by
+            # ES on TUNE (n_estimators is only a cap), so it is not searched.
+            "n_estimators": (
+                int(n_estimators_cap)
+                if early_stopping_rounds is not None
+                else trial.suggest_int("n_estimators", 200, 2000, step=200)
+            ),
             "max_depth": trial.suggest_int("max_depth", 2, 10),
             "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.2, log=True),
             "subsample": trial.suggest_float("subsample", 0.6, 1.0),
@@ -320,24 +288,44 @@ def optuna_tune_xgb_multioutput(
             "reg_alpha": trial.suggest_float("reg_alpha", 1e-8, 5.0, log=True),
         }
 
-        model = _fit_multioutput(
+        # After each target, report the running mean tune MSE (targets always
+        # fitted in the same order) so the pruner can stop bad settings early.
+        # The final value (mean over targets) is exactly sk_mse(y_tune, preds).
+        mses: List[float] = []
+
+        def _report(i: int, est: XGBRegressor) -> None:
+            mses.append(float(np.mean((y_tune[:, i] - est.predict(X_tune)) ** 2)))
+            trial.report(float(np.mean(mses)), step=i)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+
+        _fit_multioutput(
             base_params=params,
             X_fit=X_train,
             y_fit=y_train,
-            outer_jobs=outer_jobs,
             X_tune=X_tune,
             y_tune=y_tune,
             early_stopping_rounds=early_stopping_rounds,
             target_names=[f"target_{i}" for i in range(y_train.shape[1])],
+            after_target=_report,
+            verbose=False,
         )
-        preds = model.predict(X_tune)
-        return float(sk_mse(y_tune, preds))
+        return float(np.mean(mses))
 
     sampler = optuna.samplers.TPESampler(seed=int(seed))
-    study = optuna.create_study(direction="minimize", sampler=sampler)
+    # Prune a trial when its running mean MSE is worse than the median of
+    # earlier trials after the same number of targets. The first 5 trials
+    # always run in full.
+    pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=0)
+    study = optuna.create_study(direction="minimize", sampler=sampler, pruner=pruner)
     study.optimize(objective, n_trials=int(n_trials), timeout=timeout_sec)
 
+    n_pruned = sum(t.state == optuna.trial.TrialState.PRUNED for t in study.trials)
+    print(f"[OPTUNA] trials: {len(study.trials)} run, {n_pruned} pruned early")
+
     best = dict(study.best_params)
+    if early_stopping_rounds is not None:
+        best["n_estimators"] = int(n_estimators_cap)
     best.update(
         {
             "objective": "reg:squarederror",
@@ -398,17 +386,20 @@ def main(args: argparse.Namespace) -> None:
     X_val = X_val_df.values
     y_val = y_val_df.values
 
-    outer_jobs = _detect_outer_jobs(args.outer_n_jobs)
-    xgb_n_jobs = int(args.xgb_n_jobs)
-    print(
-        f"[INFO] Parallelism: MultiOutput n_jobs={outer_jobs}, XGB n_jobs={xgb_n_jobs}"
-    )
+    xgb_n_jobs = int(args.n_jobs)
+    print(f"[INFO] Parallelism: targets fitted in turn, XGB n_jobs={xgb_n_jobs}")
+
+    # With early stopping, n_estimators is only the tree-count cap (ES picks
+    # the count), so setting it does not bypass Optuna. Without ES it is a
+    # real hyperparameter and counts like the others.
+    es_on = args.early_stopping_rounds is not None
+    n_estimators_cap = int(args.n_estimators) if args.n_estimators is not None else 2000
 
     # If any manual hyperparam is set -> bypass optuna
     user_specified = any(
         v is not None
         for v in [
-            args.n_estimators,
+            None if es_on else args.n_estimators,
             args.max_depth,
             args.learning_rate,
             args.subsample,
@@ -428,10 +419,10 @@ def main(args: argparse.Namespace) -> None:
             n_trials=args.n_trials,
             timeout_sec=args.optuna_timeout,
             seed=args.optuna_seed,
-            outer_jobs=outer_jobs,
             xgb_n_jobs=xgb_n_jobs,
             tree_method=args.tree_method,
             early_stopping_rounds=args.early_stopping_rounds,
+            n_estimators_cap=n_estimators_cap,
         )
         optuna_used = True
     else:
@@ -442,8 +433,9 @@ def main(args: argparse.Namespace) -> None:
             "n_jobs": int(xgb_n_jobs),
             "random_state": int(args.optuna_seed),
             "verbosity": 2,
-            "n_estimators": int(
-                args.n_estimators if args.n_estimators is not None else 600
+            "n_estimators": (
+                n_estimators_cap if es_on
+                else int(args.n_estimators if args.n_estimators is not None else 600)
             ),
             "max_depth": int(args.max_depth if args.max_depth is not None else 5),
             "learning_rate": float(
@@ -490,7 +482,6 @@ def main(args: argparse.Namespace) -> None:
         base_params=base_params,
         X_fit=X_fit,
         y_fit=y_fit,
-        outer_jobs=outer_jobs,
         X_tune=X_tune,
         y_tune=y_tune,
         early_stopping_rounds=args.early_stopping_rounds,
@@ -514,8 +505,12 @@ def main(args: argparse.Namespace) -> None:
         "final_fit": fit_label,
         "optuna_used": bool(optuna_used),
         "optuna_seed": int(args.optuna_seed),
-        "outer_n_jobs": int(outer_jobs),
         "xgb_n_jobs": int(xgb_n_jobs),
+        # trees actually used per target (early-stopped), None without ES
+        "best_iteration": {
+            p: getattr(e, "best_iteration", None)
+            for p, e in zip(targ_order, model.estimators_)
+        },
         "tree_method": str(args.tree_method),
         "early_stopping_rounds": (
             None
@@ -604,7 +599,9 @@ if __name__ == "__main__":
         default="train_plus_tune",
     )
 
-    # Manual hyperparams (if any set, Optuna is bypassed)
+    # Manual hyperparams (if any set, Optuna is bypassed). Exception: with
+    # early stopping, --n_estimators is only the tree-count cap (default 2000)
+    # and does not bypass Optuna.
     p.add_argument("--n_estimators", type=int, default=None)
     p.add_argument("--max_depth", type=int, default=None)
     p.add_argument("--learning_rate", type=float, default=None)
@@ -621,8 +618,8 @@ if __name__ == "__main__":
     p.add_argument("--optuna_seed", type=int, default=295)
 
     # Perf controls
-    p.add_argument("--outer_n_jobs", type=int, default=None)
-    p.add_argument("--xgb_n_jobs", type=int, default=1)
+    # Threads per XGBoost fit (Snakemake passes the rule's {threads})
+    p.add_argument("--n_jobs", type=int, default=1)
     p.add_argument("--tree_method", type=str, default="hist")
 
     # Early stopping (handled adaptively across xgboost versions)

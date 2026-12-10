@@ -31,6 +31,7 @@ by src.LD_stats.compute_ld_window.
 from __future__ import annotations
 
 import gzip
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,8 +42,16 @@ import tskit
 PathLike = Union[str, Path]
 
 
+# bcftools/htslib from conda-forge can pull in OpenMP threads that spin on
+# every core: one `bcftools view` of a window measured ~8 s CPU in 0.16 s wall
+# (~50 cores), so 50 parallel window jobs saturated the whole machine. Pinning
+# OpenMP to one thread made the same call 0.05 s wall / 0.04 s CPU. Respect a
+# value the caller already set.
+_SUBPROC_ENV = {**os.environ, "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "1")}
+
+
 def _run(cmd: str) -> None:
-    subprocess.check_call(cmd, shell=True)
+    subprocess.check_call(cmd, shell=True, env=_SUBPROC_ENV)
 
 
 def compute_window_bounds(
@@ -147,24 +156,54 @@ def _write_samples_from_ts(ts: tskit.TreeSequence, out_dir: Path) -> Path:
     return samples_out
 
 
+def _bounds_cache_path(vcf_gz: Path) -> Path:
+    return Path(str(vcf_gz) + ".bounds.json")
+
+
+def _scan_vcf_bounds(vcf_gz: Path) -> Tuple[str, int, int]:
+    """One full pass over the VCF: (chrom, first POS, last POS)."""
+    out = subprocess.check_output(
+        f"bcftools query -f '%CHROM\\t%POS\\n' '{vcf_gz}' "
+        "| awk 'NR==1{print} END{print}'",
+        shell=True,
+        env=_SUBPROC_ENV,
+    ).decode().split()
+    if len(out) < 4:
+        raise ValueError(f"No variant records in {vcf_gz}")
+    return out[0], int(out[1]), int(out[3])
+
+
 def _vcf_bounds(vcf_gz: Path) -> Tuple[str, int, int]:
-    chrom = (
-        subprocess.check_output(
-            f"bcftools query -f '%CHROM\n' '{vcf_gz}' | head -n 1", shell=True
-        )
-        .decode()
-        .strip()
-    )
-    first_pos = int(
-        subprocess.check_output(
-            f"bcftools query -f '%POS\n' '{vcf_gz}' | head -n 1", shell=True
-        )
-    )
-    last_pos = int(
-        subprocess.check_output(
-            f"bcftools query -f '%POS\n' '{vcf_gz}' | tail -n 1", shell=True
-        )
-    )
+    """
+    (chrom, first POS, last POS) of `vcf_gz`, cached in <vcf_gz>.bounds.json.
+
+    Every window of a simulation slices the same full-genome VCF and needs the
+    same bounds, so they are scanned once and reused: without the cache each
+    window job re-decompressed the whole genome-length VCF. The cache stores
+    the VCF's size and mtime and is ignored if either changes (VCF rebuilt).
+    It is written via a temp file + atomic rename, so parallel window jobs of
+    one simulation racing to create it are harmless.
+    """
+    import json
+    import os
+
+    vcf_gz = Path(vcf_gz)
+    st = vcf_gz.stat()
+    stamp = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    cache = _bounds_cache_path(vcf_gz)
+    try:
+        c = json.loads(cache.read_text())
+        if c.get("size") == stamp["size"] and c.get("mtime_ns") == stamp["mtime_ns"]:
+            return str(c["chrom"]), int(c["first_pos"]), int(c["last_pos"])
+    except (OSError, ValueError, KeyError):
+        pass
+
+    chrom, first_pos, last_pos = _scan_vcf_bounds(vcf_gz)
+    tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(
+        {"chrom": chrom, "first_pos": first_pos, "last_pos": last_pos, **stamp}
+    ))
+    os.replace(tmp, cache)
     return chrom, first_pos, last_pos
 
 
@@ -391,6 +430,7 @@ def materialize_full_vcf(
 
     _run(f"bgzip -f '{raw_vcf}'")
     _run(f"bcftools index -t '{vcf_gz}'")
+    _vcf_bounds(vcf_gz)  # prime <vcf>.bounds.json so window jobs skip the scan
 
     return vcf_gz
 
