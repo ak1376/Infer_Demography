@@ -1,0 +1,43 @@
+# Python dependencies for Infer_Demography.
+#
+# Setup (non-Python tools come from conda: SLiM, bcftools/tabix/bgzip, jq):
+#   conda create -n snakemake-env -c conda-forge -c bioconda python=3.12 slim bcftools htslib jq
+#   conda activate snakemake-env
+#   pip install -r requirements.txt
+
+# Workflow
+snakemake>=8
+pyyaml
+
+# Core scientific stack
+numpy
+scipy
+pandas
+matplotlib
+tqdm
+joblib
+
+# Population genetics: simulation
+msprime
+tskit
+stdpopsim
+demes
+demesdraw
+
+# Population genetics: inference
+moments-popgen   # imported as `moments` (includes moments.LD)
+dadi
+nlopt
+numdifftools
+scikit-allel     # imported as `allel`
+
+# ML / modeling
+scikit-learn
+xgboost
+optuna
+shap
+
+# GPU LD statistics (src/LD_stats.py when use_gpu_ld is true). Needs Python >=3.12
+# and an NVIDIA CUDA-12+ driver; pulls in cupy-cuda12x[ctk], kvikio, nvcomp, zarr, etc.
+# Pinned to the same commit as the pg_gpu git submodule.
+pg_gpu @ git+https://github.com/kr-colab/pg_gpu.git@78e0c49ef8e88bb38fee7c62c6dcd19e839c86a4
