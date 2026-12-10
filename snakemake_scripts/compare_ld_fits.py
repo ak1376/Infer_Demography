@@ -17,7 +17,7 @@
 # Usage:
 #   python snakemake_scripts/compare_ld_fits.py \
 #     --config config_files/experiment_config_IM_both_grow_from_ancestor.json \
-#     --real-ld-pkl real_data_analysis/data/drosophila_trimmed/ld/Chr2R_100kb/means.varcovs.pkl \
+#     --real-ld-pkl real_data_analysis/data/drosophila/CO_FR/processed_trimmed/ld/Chr2R_100kb/means.varcovs.pkl \
 #     --fit "momentsLD=<.../MomentsLD_Chr2R_100kb/best_fit.pkl>" \
 #     --fit "xgboost=<.../prediction_wo_FIM_wo_SFSresids/predictions_xgboost.json>" \
 #     --out <out.pdf>
@@ -84,7 +84,13 @@ def main() -> None:
                          "drawn in black with its own 95%% CI; must use the same r bins.")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--title", default=None)
+    ap.add_argument("--save-ylims", type=Path, default=None,
+                    help="Write each panel's y-range to this JSON (to build shared axes across plots).")
+    ap.add_argument("--ylims", type=Path, default=None,
+                    help="JSON {stat: [lo, hi]} of y-ranges to apply (shared axes across plots).")
     args = ap.parse_args()
+    ylims_in = json.loads(args.ylims.read_text()) if args.ylims else {}
+    ylims_out = {}
 
     cfg = json.loads(args.config.read_text())
     pops = list(cfg["num_samples"].keys())
@@ -153,6 +159,9 @@ def main() -> None:
         ax.set_xscale("log")
         if not st.startswith("pi2"):
             ax.set_yscale("log")
+        if st in ylims_in:
+            ax.set_ylim(*ylims_in[st])
+        ylims_out[st] = list(ax.get_ylim())
         ax.set_title(titles[st], fontsize=10)
         ax.set_xlabel("r (recombination fraction)", fontsize=8)
         ax.tick_params(labelsize=8)
@@ -177,6 +186,8 @@ def main() -> None:
     if args.out.suffix != ".png":
         fig.savefig(args.out.with_suffix(".png"), dpi=110)
     plt.close(fig)
+    if args.save_ylims:
+        args.save_ylims.write_text(json.dumps(ylims_out, indent=1))
     print(f"Saved {args.out}")
 
 

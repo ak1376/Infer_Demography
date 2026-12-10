@@ -29,6 +29,7 @@
     "num_windows": "auto",
     "exclude_samples": [],
     "original_vcf": "drosophila_data/dpgp2_vcf/dpgp2_{chrom}_snps.vcf",
+    "popfile": "config_files/popfiles/CO_FR.txt",
     "sfs_projection": {"CO": 9, "FR": 8},
     "sfs_profile_likelihood": {
       "grids": {"N_FR0": [0.002, 5, 13]},

@@ -33,6 +33,7 @@ from src.demes_models import (  # noqa: E402
     IM_FR_grows_model,
     IM_both_grow_model,
     IM_both_grow_from_ancestor_model,
+    IM_ZI_FR_model,
     OOA_three_pop_Gutenkunst,
     OOA_three_pop_model_simplified,
 )
@@ -659,6 +660,8 @@ def build_demes_graph(
         return IM_both_grow_model(sampled_params, cfg)
     if model_type == "IM_both_grow_from_ancestor":
         return IM_both_grow_from_ancestor_model(sampled_params, cfg)
+    if model_type == "IM_ZI_FR":
+        return IM_ZI_FR_model(sampled_params, cfg)
     if model_type == "OOA_three_pop":
         return OOA_three_pop_model_simplified(sampled_params, cfg)
     if model_type == "OOA_three_pop_gutenkunst":

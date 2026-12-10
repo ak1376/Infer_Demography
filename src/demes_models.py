@@ -414,6 +414,66 @@ def IM_both_grow_from_ancestor_model(
     return IM_both_grow_model({**sampled, "N_CO0": N_ANC}, cfg)
 
 
+def IM_ZI_FR_model(
+    sampled: Dict[str, float], cfg: Optional[Dict] = None
+) -> demes.Graph:
+    """
+    IM_both_grow_from_ancestor for Zambia (ZI) and France (FR) instead of CO/FR.
+    Same shape: ZI is the ancestral population continuing through the split,
+    growing exponentially from N_ANC (at time T) to N_ZI1 (present); FR splits
+    off ZI at time T and grows from N_FR0 to N_FR1; migration both ways.
+
+    Deme names: 'ZI' and 'FR'.
+
+    Parameters:
+    - N_ANC:   ancestral size (older than T), and ZI's size at the split.
+    - N_ZI1:   ZI size at present (time 0).
+    - N_FR0:   FR size at split time T.
+    - N_FR1:   FR size at present (time 0).
+    - m_ZI_FR: migration ZI -> FR (forward time).
+    - m_FR_ZI: migration FR -> ZI (forward time).
+    - T:       split time (generations ago, backward-time).
+    """
+    N_ANC = float(sampled["N_ANC"])
+    N_ZI1 = float(sampled["N_ZI1"])
+    N_FR0 = float(sampled["N_FR0"])
+    N_FR1 = float(sampled["N_FR1"])
+    m_ZI_FR = float(sampled.get("m_ZI_FR", 0.0))
+    m_FR_ZI = float(sampled.get("m_FR_ZI", 0.0))
+    T = float(sampled["T"])
+
+    if not (T > 0):
+        raise ValueError(f"Need T > 0 (generations ago). Got {T=}.")
+    for name, val in [("N_ANC", N_ANC), ("N_ZI1", N_ZI1), ("N_FR0", N_FR0), ("N_FR1", N_FR1)]:
+        if not (val > 0):
+            raise ValueError(f"Need {name} > 0. Got {val}.")
+    for name, val in [("m_ZI_FR", m_ZI_FR), ("m_FR_ZI", m_FR_ZI)]:
+        if val < 0:
+            raise ValueError(f"Need {name} >= 0. Got {val}.")
+
+    b = demes.Builder()
+    # ZI trunk: N_ANC before T, then grows N_ANC -> N_ZI1 from T to present
+    b.add_deme(
+        "ZI",
+        epochs=[
+            dict(start_size=N_ANC, end_time=T),
+            dict(start_size=N_ANC, end_size=N_ZI1, end_time=0),
+        ],
+    )
+    # FR splits off ZI at time T; grows N_FR0 -> N_FR1
+    b.add_deme(
+        "FR",
+        ancestors=["ZI"],
+        start_time=T,
+        epochs=[dict(start_size=N_FR0, end_size=N_FR1, end_time=0)],
+    )
+    if m_ZI_FR > 0:
+        b.add_migration(source="ZI", dest="FR", rate=m_ZI_FR)
+    if m_FR_ZI > 0:
+        b.add_migration(source="FR", dest="ZI", rate=m_FR_ZI)
+    return b.resolve()
+
+
 # Old names, still imported by the godambe_correction_LRT/ side analysis.
 split_migration_growth_model = IM_FR_grows_model
 split_migration_growth_both_model = IM_both_grow_model

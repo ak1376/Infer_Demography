@@ -35,7 +35,7 @@ def _original_vcf(w):
     if not REAL_ORIGINAL_VCF:
         raise ValueError("real_data_analysis.original_vcf is not set in the experiment config")
     return REAL_ORIGINAL_VCF.format(chrom=w.chrom)
-REAL_VCF_DIR = "real_data_analysis/data/real_vcf"
+REAL_VCF_DIR = RP["REAL_VCF_DIR"]   # real_data_analysis/data/drosophila/<pop_set>/vcf
 
 def real_vcf_for_chrom(chrom):
     """Input VCF for this chrom, tagged with its trim region (or "whole")."""
@@ -49,16 +49,18 @@ def real_vcf_for_chrom(chrom):
 REAL_SFS_PROJECTION = REAL_DATA_CFG.get("sfs_projection") or {}
 
 # Make sure these match files that actually exist in your repo
-DROSO_BASE_DIR   = RP["DROSO_BASE_DIR"]   # region-independent inputs (popfile, pairing, genetic maps)
-DROSO_DIR        = RP["DROSO_DIR"]        # processed data: drosophila_trimmed/ (or drosophila/ when untrimmed)
+DROSO_BASE_DIR   = RP["DROSO_BASE_DIR"]   # real_data_analysis/data/drosophila (genetic_maps/ + one folder per fly set)
+DROSO_DIR        = RP["DROSO_DIR"]        # processed data: <DROSO_BASE_DIR>/<pop_set>/processed_trimmed/
 GENMAP_DIR       = RP["GENMAP_DIR"]       # {GENMAP_DIR}/{chrom}/genetic_map.txt (Comeron, region/model-independent)
+GENMAP_SCALE     = RP["GENMAP_SCALE"]     # real_data_analysis.genetic_map_scale (1.0 = Comeron as is; 0.5 = sex-averaged)
+GENMAP_SCALE_FLAG = "" if GENMAP_SCALE == 1.0 else f"--scale {GENMAP_SCALE}"
 AUTOSOMES        = ["Chr2L", "Chr2R", "Chr3L", "Chr3R"]          # all autosomal arms (ChrX excluded: not an autosome)
 ANCESTRAL_DIR    = "drosophila_data/dpgp_ancestor"                        # relative to repo root, alongside drosophila_data/data/
 
 # popfile.txt (sample->population map) doesn't depend on the genomic region
 # analyzed, so it stays on the untagged base dir -- otherwise every new
 # trim_region tag would need its own copy of an identical file.
-REAL_POPFILE     = f"{DROSO_BASE_DIR}/popfile.txt"
+REAL_POPFILE     = RP["REAL_POPFILE"]     # real_data_analysis.popfile, e.g. config_files/popfiles/CO_FR.txt
 # Pseudo-diploid pairing of the haploid samples (for MomentsLD). Region-
 # independent like popfile.txt, so every chrom/trim uses the same pairs.
 PSEUDODIPLOID_PAIRS   = RP["PSEUDODIPLOID_PAIRS"]     # tagged .excl-<ids> when real_data_analysis.exclude_samples is set
@@ -283,7 +285,7 @@ onerror:
 rule make_real_vcf:
     input:
         vcf     = _original_vcf,
-        popfile = REAL_POPFILE,
+        popfile = ancient(REAL_POPFILE),   # tracked file: a git checkout's new mtime must not trigger reruns
     output:
         vcf = f"{REAL_VCF_DIR}/{{chrom}}.{{region}}.vcf.gz",
         tbi = f"{REAL_VCF_DIR}/{{chrom}}.{{region}}.vcf.gz.tbi",
@@ -337,7 +339,7 @@ rule annotate_ancestral_allele:
 ##############################################################################
 rule make_pseudodiploid_pairs:
     input:
-        popfile = REAL_POPFILE,
+        popfile = ancient(REAL_POPFILE),   # tracked file: a git checkout's new mtime must not trigger reruns
     output:
         pairs   = PSEUDODIPLOID_PAIRS,
         popfile = PSEUDODIPLOID_POPFILE,
@@ -395,7 +397,7 @@ rule compute_unfolded_sfs:
         vcf     = f"{DROSO_DIR}/{{chrom}}/polarized.vcf.gz",
         tbi     = f"{DROSO_DIR}/{{chrom}}/polarized.vcf.gz.tbi",
         unpolarized = lambda w: real_vcf_for_chrom(w.chrom),
-        popfile = REAL_POPFILE,
+        popfile = ancient(REAL_POPFILE),   # tracked file: a git checkout's new mtime must not trigger reruns
     output:
         sfs  = per_chrom_sfs("{chrom}"),
         # sequence_length = region length (this VCF's ##contig header) x the
@@ -681,6 +683,7 @@ rule build_genetic_map_real:
         gmap = f"{GENMAP_DIR}/{{chrom}}/genetic_map.txt",
     params:
         script = "snakemake_scripts/build_genetic_map.py",
+        scale  = GENMAP_SCALE_FLAG,
     threads: 1
     shell:
         r"""
@@ -688,7 +691,7 @@ rule build_genetic_map_real:
         python "{params.script}" \
             --xlsx  "{input.xlsx}" \
             --chrom "{wildcards.chrom}" \
-            --out   "{output.gmap}"
+            --out   "{output.gmap}" {params.scale}
         """
 
 ##############################################################################

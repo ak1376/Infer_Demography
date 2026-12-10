@@ -10,23 +10,32 @@ name does NOT spell out (exact trim coordinates, r-bins, pairing seed, ...) is
 recorded in a settings.json inside that folder; check_settings() refuses to
 reuse a folder whose settings.json disagrees with the current config.
 
-Layout (e.g. trimmed data, Chr3L, 100 kb windows):
-    real_data_analysis/data/drosophila/                    region-independent inputs
-        popfile.txt, pseudodiploid_*.txt, genetic_maps/{chrom}/genetic_map.txt
-    real_data_analysis/data/drosophila_trimmed/            processed data
-        settings.json
-        {chrom}/polarized.vcf.gz, polarized.diploidGT[.excl-<ids>].vcf.gz, unfolded[.excl-<ids>][.proj<n>x<m>].sfs.pkl
-        combined/autosomes.unfolded[.excl-<ids>][.proj<n>x<m>].sfs.pkl
-        ld/Chr3L_100kb/                             one LD run
-            settings.json
-            {arm}/windows/, {arm}/LD_stats/, {arm}/means.varcovs.pkl
-    experiments/{model}/real_trimmed[_excl-<ids>][_proj<n>x<m>]/   fits on that data
+Layout (one folder per set of flies; e.g. CO/FR, trimmed data, 100 kb windows):
+    real_data_analysis/data/drosophila/
+        genetic_maps/{chrom}/genetic_map.txt               shared by every fly set
+        CO_FR/                                             one data set (see _data_label: original
+                                                           DPGP2 VCF + CO_FR popfile = "CO_FR")
+            popfile.txt, pseudodiploid_*                   step 1: which flies, how paired
+            vcf/{chrom}.trim<s>-<e>.vcf.gz                 step 2: those flies cut from original_vcf
+            processed_trimmed/                             step 3: processed data
+                settings.json
+                {chrom}/polarized.vcf.gz, polarized.diploidGT[.excl-<ids>].vcf.gz, unfolded[.excl-<ids>][.proj<n>x<m>].sfs.pkl
+                combined/autosomes.unfolded[.excl-<ids>][.proj<n>x<m>].sfs.pkl
+                ld/Chr2R_100kb/                            one LD run
+                    settings.json
+                    {arm}/windows/, {arm}/LD_stats/, means.varcovs.pkl
+        CO_FR_masked_v2/, ZI173_FR_masked_v2/, ...         same three parts, other VCF / popfile
+    experiments/{model}/real_trimmed[_<data label>][_excl-<ids>][_proj<n>x<m>]/   fits on that data
         runs/, inferences/                                 combined-autosome SFS fits (+ pooled MomentsLD)
         {chrom}/runs/, {chrom}/inferences/                 per-arm fits
             inferences/moments/, inferences/MomentsLD_100kb/
     With "ld_max_r" set, the MomentsLD fit folders gain _maxr<value>
     (MomentsLD_100kb_maxr3e-05/), as do the per-variant prediction_<variant>/
     and calibration_<variant>/ folders in the rules (see src/ld_paths.py).
+(Layout before 2026-12-08: drosophila[_<pop_set>]/, real_vcf[_<pop_set>]/,
+drosophila[_<pop_set>]_trimmed/ side by side; backup in
+archive/20261208_data_layout_before_reorg/. pop_set replaced by
+original_vcf + popfile on 2026-12-10; backup in archive/20261210_data_label_rename/.)
 """
 from __future__ import annotations
 
@@ -39,6 +48,27 @@ from src.ld_paths import maxr_tag
 
 DROSO_BASE_DIR = "real_data_analysis/data/drosophila"
 PSEUDODIPLOID_SEED = 42
+# Which data a run uses = two paths in the config's real_data_analysis block:
+#   original_vcf  the raw VCF ("{chrom}" pattern), e.g. drosophila_data/masked_v2/{chrom}.vcf.gz
+#                 (drosophila_data/<short name> is a symlink to the real data folder;
+#                 that short name is what ends up in the folder names)
+#   popfile       which flies (sample -> population), e.g. config_files/popfiles/ZI173_FR.txt
+# The folder names come from those paths (see _data_label), so switching data
+# means editing those two lines -- no separate config per data set.
+DEFAULT_ORIGINAL_VCF = "drosophila_data/dpgp2_vcf/dpgp2_{chrom}_snps.vcf"
+DEFAULT_POPFILE = "config_files/popfiles/CO_FR.txt"
+
+
+def _data_label(original_vcf: str, popfile: str) -> str:
+    """Folder label for a (VCF, popfile) pair: "<popfile name>_<VCF folder>",
+    e.g. "ZI173_FR_masked_v2". The original DPGP2 VCF adds no suffix ("ZI173_FR"),
+    and the original DPGP2 + CO_FR pair -- the main data set -- gets "" so its
+    existing folders (CO_FR/, real_trimmed_proj9x8/) keep their names."""
+    vcf_dir = Path(original_vcf).parent.name
+    stem = Path(popfile).stem
+    if Path(original_vcf).parent == Path(DEFAULT_ORIGINAL_VCF).parent:
+        return "" if stem == Path(DEFAULT_POPFILE).stem else stem
+    return f"{stem}_{vcf_dir}"
 
 
 def _bp_label(bp: int) -> str:
@@ -69,14 +99,35 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
     proj = rd.get("sfs_projection") or {}
     proj_tag = ("proj" + "x".join(str(int(n)) for n in proj.values())) if proj else ""
 
-    data_label = "trimmed" if trim else "untrimmed"
-    droso_dir = f"{DROSO_BASE_DIR}_trimmed" if trim else DROSO_BASE_DIR
+    # Data set = original_vcf + popfile (see _data_label). Each one has its own
+    # folder <DROSO_BASE_DIR>/<label>/ holding its pairing files, its VCF (vcf/)
+    # and its processed data (processed_<trimmed|untrimmed>/); the label also goes
+    # into the fit folder names, so fits on different data never share a folder.
+    if "pop_set" in rd:
+        raise ValueError("real_data_analysis.pop_set is gone: set real_data_analysis.popfile "
+                         "(e.g. config_files/popfiles/ZI173_FR.txt); folder names now come from "
+                         "original_vcf + popfile (src/real_paths.py:_data_label)")
+    original_vcf = str(rd.get("original_vcf") or DEFAULT_ORIGINAL_VCF)
+    popfile = str(rd.get("popfile") or DEFAULT_POPFILE)
+    data_label = _data_label(original_vcf, popfile)
+    pop_dir = f"{DROSO_BASE_DIR}/{data_label or Path(DEFAULT_POPFILE).stem}"
+    pop_label = f"_{data_label}" if data_label else ""
+
+    trim_label = "trimmed" if trim else "untrimmed"
+    droso_dir = f"{pop_dir}/processed_{trim_label}"
 
     # LD-run name: only what varies between runs. num_windows="auto" means
     # non-overlapping tiling, so it adds nothing; a fixed count is spelled out.
     win = _bp_label(window_bp) + ("" if nw == "auto" else f"x{nw}")
     excl_label = f"_{excl_tag}" if excl else ""
-    tags = excl_label
+    # genetic_map_scale (optional, real_data_analysis block; default 1.0):
+    # multiplies the Comeron map, e.g. 0.5 for a sex-averaged map (Comeron
+    # rates are per female meiosis). It changes every pair's r, so the LD
+    # statistics differ: the LD-run name gets "_map0.5x" and the map files go
+    # to genetic_maps_scale0.5/. Unset/1.0 -> paths as before.
+    map_scale = float(rd.get("genetic_map_scale", 1.0))
+    map_label = "" if map_scale == 1.0 else f"_map{map_scale:g}x"
+    tags = excl_label + map_label
     ld_name = f"{_arms_label(arms)}_{win}{tags}"
     # The MomentsLD *fit* folders (not the LD stats, which keep every r bin)
     # carry "_maxr<value>" when the config sets ld_max_r (src/ld_paths.py), so
@@ -100,7 +151,7 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
     # side -- fits, calibration, bootstrap -- e.g. "experiments_neutral" for a
     # second set of trained models kept next to the first.
     exp_root = str(cfg.get("experiments_root") or "experiments").rstrip("/")
-    fit_root = f"{exp_root}/{model}/real_{data_label}{excl_label}{proj_label}{fix_label}"
+    fit_root = f"{exp_root}/{model}/real_{trim_label}{pop_label}{excl_label}{proj_label}{fix_label}"
 
     # The MomentsLD best fit that everything downstream reads (combine,
     # predictions, calibration). pooling_mode "individual" fits each arm on its
@@ -116,6 +167,9 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
         "trim_region": trim,
         "pseudodiploid_seed": PSEUDODIPLOID_SEED,
     }
+    if data_label:   # only for non-main data, so the main data's settings.json files still match
+        data_settings["original_vcf"] = original_vcf
+        data_settings["popfile"] = popfile
     ld_settings = {
         **data_settings,
         "exclude_samples": excl,
@@ -124,16 +178,23 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
         "num_windows": nw,
         "r_bins": r_bins,
     }
+    if map_scale != 1.0:   # only when set, so existing settings.json files still match
+        ld_settings["genetic_map_scale"] = map_scale
 
     return {
         "DROSO_BASE_DIR": DROSO_BASE_DIR,
+        "DATA_LABEL": data_label,
+        # sample -> population map the pipeline reads (the config's popfile path)
+        "REAL_POPFILE": popfile,
+        # popfile flies cut from original_vcf by rule make_real_vcf
+        "REAL_VCF_DIR": f"{pop_dir}/vcf",
         "DROSO_DIR": droso_dir,
         "REAL_LD_NAME": ld_name,
         "EXCLUDE_SAMPLES": ",".join(excl),
         # pairing files + diploid-VCF suffix carry the exclusion so runs with
         # different sample sets never share a file
-        "PSEUDODIPLOID_PAIRS": f"{DROSO_BASE_DIR}/pseudodiploid_pairs.seed{PSEUDODIPLOID_SEED}{'.' + excl_tag if excl else ''}.tsv",
-        "PSEUDODIPLOID_POPFILE": f"{DROSO_BASE_DIR}/pseudodiploid_popfile.seed{PSEUDODIPLOID_SEED}{'.' + excl_tag if excl else ''}.txt",
+        "PSEUDODIPLOID_PAIRS": f"{pop_dir}/pseudodiploid_pairs.seed{PSEUDODIPLOID_SEED}{'.' + excl_tag if excl else ''}.tsv",
+        "PSEUDODIPLOID_POPFILE": f"{pop_dir}/pseudodiploid_popfile.seed{PSEUDODIPLOID_SEED}{'.' + excl_tag if excl else ''}.txt",
         "DIPLOID_SUFFIX": f".{excl_tag}" if excl else "",
         # same tag in the SFS file names (unfolded<suffix>.sfs.pkl), plus the
         # projection, so SFSs from different sample sets/sizes never share a file
@@ -147,7 +208,8 @@ def real_paths(cfg: Dict[str, Any], model: str, r_bins: str = "") -> Dict[str, A
         "REAL_INF_ROOT": f"{fit_root}/inferences",
         "REAL_RUN_ROOT_CHROM": f"{fit_root}/{{chrom}}/runs",
         "REAL_INF_ROOT_CHROM": f"{fit_root}/{{chrom}}/inferences",
-        "GENMAP_DIR": f"{DROSO_BASE_DIR}/genetic_maps",
+        "GENMAP_DIR": f"{DROSO_BASE_DIR}/genetic_maps" + ("" if map_scale == 1.0 else f"_scale{map_scale:g}"),
+        "GENMAP_SCALE": map_scale,
         "_settings": {droso_dir: data_settings, f"{droso_dir}/ld/{ld_name}": ld_settings},
     }
 
