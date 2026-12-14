@@ -63,7 +63,7 @@
   ],
   "use_residuals": true,
   "residual_engines": "moments",
-  "engine": "msprime",
+  "engine": "slim",
   "use_gpu_ld": false,
   "use_gpu_dadi": false,
   "pts_base": [10, 20, 30],

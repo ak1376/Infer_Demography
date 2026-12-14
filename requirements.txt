@@ -1,9 +1,14 @@
 # Python dependencies for Infer_Demography.
 #
 # Setup (non-Python tools come from conda: SLiM, bcftools/tabix/bgzip, jq):
-#   conda create -n snakemake-env -c conda-forge -c bioconda python=3.12 slim bcftools htslib jq
+#   conda create -n snakemake-env -c conda-forge -c bioconda python=3.12 "slim=5.2" bcftools htslib jq
 #   conda activate snakemake-env
 #   pip install -r requirements.txt
+#
+# SLiM is pinned to 5.x: SLiM 6.0 writes tree-sequence top-level metadata with a
+# "json+struct" schema that stdpopsim 0.3.0 can't handle (KeyError: 'properties'
+# in slim_engine._add_dfes_to_metadata), so every engine="slim" simulation fails.
+# Only lift this pin together with a stdpopsim release that supports SLiM 6.
 
 # Workflow
 snakemake>=8
@@ -20,7 +25,7 @@ joblib
 # Population genetics: simulation
 msprime
 tskit
-stdpopsim
+stdpopsim==0.3.0   # pinned with SLiM 5.2; see setup note above
 demes
 demesdraw
 

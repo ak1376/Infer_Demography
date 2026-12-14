@@ -1,14 +1,14 @@
 {
   "sequence_length": 1e8,
-  "ld_sequence_length": 1e8,
-  "mutation_rate": 1.5e-08,
-  "recombination_rate": 1.5e-08,
+  "ld_sequence_length": 1e7,
+  "mutation_rate": 1.29e-08,
+  "recombination_rate": 1.2e-08,
   "demographic_model": "bottleneck",
   "num_samples": {
     "ANC": 10
   },
   "seed": 42,
-  "window_mode": "replicates",
+  "window_mode": "chunked",
   "num_windows": 100,
   "num_optimizations": 100,
   "aggregate_min_replicates": 5,
@@ -47,7 +47,7 @@
   ],
   "use_residuals": false,
   "residual_engines": "moments",
-  "engine": "slim",
+  "engine": "msprime",
   "use_gpu_ld": false,
   "use_gpu_dadi": false,
   "pts_base": [10, 20, 30],
