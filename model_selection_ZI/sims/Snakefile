@@ -1,0 +1,121 @@
+##############################################################################
+# msprime simulation study for the ZI model selection (exploratory, git-ignored).
+#
+# Settings: sims/config.yaml (model, number of simulations, bounds = prior, restarts).
+# For the real ZI data and for each of n_sims simulations drawn from the prior:
+#   LD fit  (momentsLD, r bins 1e-6 .. 1e-3)  and  SFS fit (moments, projected to 40)
+# with the same code, bounds and number of restarts, one job per restart.
+# Then summary.csv / bound_hits.csv compare the simulations with the real data.
+#
+#   cd model_selection_ZI
+#   snakemake -s sims/Snakefile -n                          # dry run
+#   snakemake -s sims/Snakefile --cores 100                 # everything
+#   snakemake -s sims/Snakefile --cores 100 real            # only the real-data fits
+#
+# Every result goes under results/<model>/sim_study/ (layout in scripts/sims_common.py),
+# so the model's earlier fits in results/<model>/ are never touched.
+# The parameter draws (sims/params.json) are made once and never redrawn by an edit
+# to config.yaml: to draw new ones, move the old results/<model>/sim_study/ aside first.
+##############################################################################
+from pathlib import Path
+import yaml
+
+workdir: str(Path(workflow.basedir).parent)          # model_selection_ZI/
+C = yaml.safe_load(open(Path(workflow.basedir) / "config.yaml"))
+MODEL = C["model"]
+NSIMS = int(C["n_sims"])
+NRUNS = int(C["n_restarts"])
+PROJ = int(C["projection"])
+REPO = str(Path(workflow.basedir).parents[1])       # Infer_Demography/
+
+M = f"results/{MODEL}/sim_study/real"
+S = f"results/{MODEL}/sim_study/sims"
+R = f"{S}/replicate_{{i}}"
+KIND = {"ld": "ld_fit", "sfs": f"sfs_fit_proj{PROJ}"}
+# One thread per optimizer job: numpy must not start its own threads on top.
+ENV = "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1"
+
+wildcard_constraints:
+    i = r"\d+",
+    k = r"\d+",
+    dataset = r"real|\d+",
+    method = "ld|sfs",
+
+
+def ddir(dataset):
+    return M if dataset == "real" else f"{S}/replicate_{dataset}"
+
+
+def fit_pkl(dataset, method):
+    return f"{ddir(dataset)}/{KIND[method]}/fit.pkl"
+
+
+rule all:
+    input:
+        f"{S}/summary.csv",
+        f"{S}/bound_hits.csv",
+
+rule real:
+    input: [fit_pkl("real", m) for m in ("ld", "sfs")]
+
+
+rule setup:
+    input:  ancient("sims/config.yaml")
+    output: params = f"{S}/params.json", cfg = f"{S}/sim_config.json"
+    shell:  "python scripts/sim_setup.py"
+
+
+rule simulate:
+    input:  f"{S}/params.json"
+    output: trees = f"{R}/tree_sequence.trees", sfs = f"{R}/sfs.pkl", true = f"{R}/true_params.json"
+    log:    f"{R}/logs/simulate.log"
+    shell:  "{ENV} python scripts/sim_msprime.py --index {wildcards.i} > {log} 2>&1"
+
+
+rule ld:
+    input:  trees = f"{R}/tree_sequence.trees", cfg = f"{S}/sim_config.json", win = f"{REPO}/{C['ld_windows']}"
+    output: f"{R}/ld/means.varcovs.diag.pkl"
+    log:    f"{R}/logs/ld.log"
+    threads: int(C["ld_threads"])
+    shell:
+        "({ENV} python {REPO}/snakemake_scripts/calibration_ld_replicate.py --config {input.cfg} "
+        "--calibration-dir {S} --replicate {wildcards.i} --windows-json {input.win} "
+        "--workers {threads} && python scripts/sim_ld_diag.py --index {wildcards.i}) > {log} 2>&1"
+
+
+def fit_inputs(w):
+    if w.ddir == M:
+        return []          # the real LD and SFS files already exist; they are read, never written
+    return [f"{w.ddir}/ld/means.varcovs.diag.pkl" if w.kind == "ld_fit" else f"{w.ddir}/sfs.pkl"]
+
+
+rule fit_restart:
+    input:  fit_inputs
+    output: f"{{ddir}}/{{kind}}/runs/run_{{k}}.pkl"
+    log:    f"{{ddir}}/{{kind}}/logs/run_{{k}}.log"
+    params: dataset = lambda w: "real" if w.ddir == M else w.ddir.rsplit("_", 1)[1],
+            method = lambda w: "ld" if w.kind == "ld_fit" else "sfs"
+    wildcard_constraints:
+        ddir = rf"{M}|{S}/replicate_\d+",
+        kind = "|".join(KIND.values()),
+    shell:
+        "{ENV} python scripts/fit_restart.py --dataset {params.dataset} --method {params.method} "
+        "--restart {wildcards.k} > {log} 2>&1"
+
+
+rule aggregate:
+    input:  lambda w: [f"{w.dsdir}/{w.kind}/runs/run_{k}.pkl" for k in range(NRUNS)]
+    output: f"{{dsdir}}/{{kind}}/fit.pkl"
+    params: dataset = lambda w: "real" if w.dsdir == M else w.dsdir.rsplit("_", 1)[1],
+            method = lambda w: "ld" if w.kind == "ld_fit" else "sfs"
+    wildcard_constraints:
+        dsdir = rf"{M}|{S}/replicate_\d+",
+        kind = "|".join(KIND.values()),
+    shell:
+        "python scripts/fit_aggregate.py --dataset {params.dataset} --method {params.method}"
+
+
+rule summary:
+    input:  [fit_pkl(d, m) for d in ["real", *map(str, range(NSIMS))] for m in ("ld", "sfs")]
+    output: f"{S}/summary.csv", f"{S}/bound_hits.csv"
+    shell:  "python scripts/sim_summary.py"

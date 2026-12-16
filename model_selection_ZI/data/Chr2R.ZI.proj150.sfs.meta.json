@@ -1,0 +1,17 @@
+{
+  "chrom": "Chr2R",
+  "sequence_length": 11050818,
+  "region_length": 14258356,
+  "n_sites_before_polarization": 1368866,
+  "kept_fraction": 0.7750415307268936,
+  "projection": {
+    "ZI": 150
+  },
+  "source_vcf": "/sietch_colab/akapoor/Infer_Demography/ghost_ld/data/imported/ZI_FR/vcf/Chr2R.polarized.vcf.gz",
+  "n_sites_total": 1121943,
+  "n_sites_kept": 1060928,
+  "n_sites_kept_with_missing": 1060928,
+  "n_sites_skipped_too_few_calls": 61015,
+  "n_sites_skipped_no_aa": 0,
+  "n_sites_skipped_aa_mismatch": 0
+}

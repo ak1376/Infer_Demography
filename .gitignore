@@ -11,7 +11,6 @@ OOA/
 real_data_analysis/
 debugging_drosophila/results/
 test_scripts/
-scripts/
 !godambe_correction_LRT/scripts/
 moments-opt-example.py
 graham_schmidt.ipynb
@@ -85,3 +84,15 @@ debugging_drosophila/
 godambe_correction_LRT/archive
 sites_diagnosis/
 archived/
+bmap_vs_slim/
+slim_burnin_test/
+slim_timing_test/
+logs_*.log
+pilots/
+# Self-contained exploratory factorial momentsLD experiments (not part of the pipeline)
+factorial_ld/
+config_files/popfiles/
+# Self-contained exploratory momentsLD ghost-introgression fits (not part of the pipeline)
+ghost_ld/
+model_selection_ZI/.snakemake/
+model_selection_ZI/results/

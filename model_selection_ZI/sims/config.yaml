@@ -1,0 +1,70 @@
+# Settings for the msprime simulation study (Snakefile in this folder).
+#
+# For each of n_sims parameter sets drawn from the prior: simulate ZI Chr2R with
+# msprime, compute its SFS and LD the way the real data's were, then fit the model
+# to both with the same code, bounds and restarts as the real data. The real data
+# is fitted the same way too (dataset "real"), so the two can be compared.
+#
+# Paths are relative to Infer_Demography/ (the repo root). Every input is in
+# model_selection_ZI/data/ (in git), so this runs wherever the repo is checked out.
+
+model: ghost_pulse_mig_size_change        # a key of MODELS in scripts/models.py (pulse at u x T_split)
+
+n_sims: 100
+seed: 2026                 # one seed for everything: parameter draws, msprime, fit starts
+
+# ---------------------------------------------------------------- the data
+# 172 haploid ZI genomes: the real LD used 86 pseudo-diploid pairs of the 173
+# flies (one left out), so the simulated LD gets the same 86 pairs. The SFS uses
+# all 172 projected to 40, like the real SFS (150 -> 40; with no missing data in
+# a simulation, 172 -> 40 has the same expected SFS).
+n_haploids: 172
+projection: 40
+
+mutation_rate: 5.49e-9
+# The simulations use mutation_rate x (fraction of the real SNPs kept in the SFS),
+# read from this file's sequence_length / region_length (0.775 for ZI), so a
+# simulation has as many SNPs as the filtered real data.
+real_sfs_meta: model_selection_ZI/data/Chr2R.ZI.proj150.sfs.meta.json
+
+# Chr2R region and the sex-averaged (Comeron x 0.5) map the real LD was binned with.
+region: [6063980, 20322335]
+genetic_map: model_selection_ZI/data/Chr2R.sexavg.genetic_map.txt
+# The real data's 142 LD windows (100 kb), so the simulations are cut in the same
+# places (made from the real phased VCF by snakemake_scripts/calibration_ld_windows.py).
+ld_windows: model_selection_ZI/data/Chr2R.ZI.ld_windows.json
+# r-bin edges the LD is computed in: the real data's, without the first bin
+# (0 .. 1e-6), which no fit uses (every real fit used 1e-6 .. 1e-3).
+r_bins: "1e-06,1.58489e-06,2.51189e-06,3.98107e-06,6.30957e-06,1e-05,1.58489e-05,2.51189e-05,3.98107e-05,6.30957e-05,0.0001,0.000158489,0.000251189,0.000398107,0.000630957,0.001"
+ld_threads: 8              # CPU workers for one simulation's LD windows
+
+# ---------------------------------------------------------------- the fits
+n_restarts: 50             # per dataset and method, the same as the real fits
+top_k: 5
+sfs_max_minutes: 45        # an SFS restart still running after this stops and keeps its best point
+
+# Prior = optimizer bounds, so a simulation whose true value is near an edge can hit
+# that bound the way a real fit can. Times in generations, m per generation.
+# Lower edges keep a later SLiM run (scaling Q = 50) meaningful: sizes >= 10,000
+# (200 SLiM individuals), size-change and split times >= 500 (10 SLiM generations).
+# The pulse is at u x T_split; with u log-uniform 0.001-0.999 the simulated pulse times
+# spread about evenly over 10 .. 1e7 generations (17% are more recent than 100 gens,
+# which a SLiM run with Q = 50 could not place: < 2 SLiM generations).
+bounds:
+  N_ANC:    [1.0e4, 3.0e6]
+  N_recent: [1.0e4, 3.0e7]     # was 3e6, which the real SFS fit hit
+  T_change: [500, 1.0e6]
+  N_ghost:  [1.0e4, 3.0e6]
+  T_split:  [1000, 1.0e7]
+  u:        [0.001, 0.999]     # pulse time as a fraction of T_split (same as the earlier fits)
+  f:        [1.0e-4, 0.95]
+  m:        [1.0e-8, 1.0e-4]
+  p_misid:  [1.0e-4, 0.2]      # SFS fit only
+
+# Every parameter is drawn log-uniform within its bounds, for the simulations and
+# for random fit starts. Names listed here would be drawn uniform instead.
+uniform: []
+
+# p_misid in the simulations: the fraction of SNPs whose ancestral allele is
+# flipped, drawn log-uniform from this range (the real SFS fits found 0.6-1.4%).
+sim_p_misid: [0.001, 0.03]
