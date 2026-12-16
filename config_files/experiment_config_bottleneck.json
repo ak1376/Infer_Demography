@@ -35,7 +35,7 @@
     "species": "HomSap",
     "dfe_id": "Gamma_K17",
     "coverage_percent": [
-      31,
+      1,
       95
     ],
     "slim_scaling": 10,
@@ -47,7 +47,7 @@
   ],
   "use_residuals": false,
   "residual_engines": "moments",
-  "engine": "msprime",
+  "engine": "slim",
   "use_gpu_ld": false,
   "use_gpu_dadi": false,
   "pts_base": [10, 20, 30],

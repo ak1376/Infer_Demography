@@ -1,6 +1,6 @@
 # Single source of truth for "which experiment am I running" — read by the
 # Snakefile (EXP_CFG) and by every bash_scripts/*.sh via lib_active_config.sh.
-active_experiment_config: "config_files/experiment_config_IM_both_grow_from_ancestor.json"
+active_experiment_config: "config_files/experiment_config_IM_asymmetric.json"
 
 # Hyperparameter search: every searched model fits candidates on TRAIN and
 # scores them on TUNE (MSE in normalized space); VALIDATION is never used to

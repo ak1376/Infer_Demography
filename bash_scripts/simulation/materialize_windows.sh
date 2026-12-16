@@ -63,16 +63,19 @@ echo "Array $SLURM_ARRAY_TASK_ID → SID $START .. $END"
 FAILED=0
 for SID in $(seq "$START" "$END"); do
   SIM_DIR="$ROOT/experiments/$MODEL/simulations/$SID"
-  [[ -f "$SIM_DIR/.done" && -f "$SIM_DIR/tree_sequence.trees" ]] || {
-    echo "[SKIP] SID=$SID not ready (run running_simulation.sh first)"
-    continue
-  }
 
+  # Check the VCF first: tree_sequence.trees is temp() and Snakemake
+  # deletes it after this stage builds the VCF.
   FULL_VCF="$ROOT/experiments/${MODEL}/inferences/sim_${SID}/MomentsLD/windows/full_genome.vcf.gz"
   if [[ -s "$FULL_VCF" ]]; then
     echo "[SKIP] SID=$SID (full_genome.vcf.gz already exists)"
     continue
   fi
+
+  [[ -f "$SIM_DIR/.done" && -f "$SIM_DIR/tree_sequence.trees" ]] || {
+    echo "[SKIP] SID=$SID not ready (run running_simulation.sh first)"
+    continue
+  }
 
   TARGET="experiments/${MODEL}/inferences/sim_${SID}/MomentsLD/windows/full_genome.vcf.gz"
   echo "→ materialize SID=$SID  ($TARGET)"

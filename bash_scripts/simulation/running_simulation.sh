@@ -2,10 +2,10 @@
 #SBATCH --job-name=sim_job_array                # Job name
 #SBATCH --output=logs/simulation_%A_%a.out      # Standard output log file (%A is job ID, %a is the array index)
 #SBATCH --error=logs/simulation_%A_%a.err       # Standard error log file
-#SBATCH --time=7-00:00:00                        # Time limit (msprime at N_ANC > ~740k exceeded 18 h). SLiM: per-tier --time from sim_resource_tiers
+#SBATCH --time=1-00:00:00                        # Time limit (msprime at N_ANC > ~740k exceeded 18 h). SLiM: per-tier --time from sim_resource_tiers
 #SBATCH --cpus-per-task=2                       # Number of CPU cores per task
 #SBATCH --mem=8G                                 # Memory per task (msprime peak ~3 GB). SLiM: per-tier --mem from sim_resource_tiers
-#SBATCH --partition=kern,kerngpu,computelong     # Not preempt: a multi-day SLiM run would restart from zero
+#SBATCH --partition=kern,kerngpu,computelong,preempt     # Not preempt: a multi-day SLiM run would restart from zero
 #SBATCH --account=kernlab                       # Account to use
 #SBATCH --requeue                               # Requeue on preemption
 #SBATCH --mail-type=END,FAIL
@@ -90,7 +90,16 @@ fi
 # build a handy prefix once …
 EXP_ROOT="/projects/kernlab/akapoor/Infer_Demography/experiments/${DEMOGRAPHIC_MODEL}/simulations"
 
+# Outputs of rule simulate (rules/simulation_rules.smk), relative to a sim dir.
+SIM_OUTPUTS=(SFS.pkl sampled_params.pkl demes.png bgs.meta.json tree_sequence.trees)
+
+# Snakemake's "incomplete" marker for a file: .snakemake/incomplete/<urlsafe b64 of path>
+incomplete_marker() {
+    printf '%s' "$1" | base64 -w0 | tr '+/' '-_'
+}
+
 # Run Snakemake rule for each task in the batch
+FAILED_IDS=()
 for TASK_ID in $(seq $BATCH_START $BATCH_END); do
     if [[ -n "$SIM_ID_FILE" ]]; then
         PAD_ID="${SIM_IDS[$TASK_ID]}"
@@ -98,12 +107,56 @@ for TASK_ID in $(seq $BATCH_START $BATCH_END); do
         PAD_ID=$(printf "$TASK_ID")   # 0 → 00, 1 → 01 …
     fi
 
-    snakemake -j "$SLURM_CPUS_PER_TASK" \
-      --snakefile /projects/kernlab/akapoor/Infer_Demography/simulation.smk \
-      --directory /projects/kernlab/akapoor/Infer_Demography \
+    REL_DIR="experiments/${DEMOGRAPHIC_MODEL}/simulations/${PAD_ID}"
+    SIM_DIR="${ROOT}/${REL_DIR}"
+    DONE_FILE="${SIM_DIR}/.done"
+
+    # .done is write-protected and only touched after simulation.py succeeds,
+    # so it means "this sim finished". If the job that wrote it was killed
+    # (scancel/preemption) before Snakemake cleared its incomplete markers,
+    # --rerun-incomplete would force a rerun and then die with
+    # ProtectedOutputException on .done. Handle both cases here instead.
+    if [[ -e "$DONE_FILE" ]]; then
+        # tree_sequence.trees is temp(): materialize_sim_vcf's whole-genome
+        # VCF replaces it, after which Snakemake deletes it. Either counts.
+        FULL_VCF="${ROOT}/experiments/${DEMOGRAPHIC_MODEL}/inferences/sim_${PAD_ID}/MomentsLD/windows/full_genome.vcf.gz"
+        all_present=true
+        for f in "${SIM_OUTPUTS[@]}"; do
+            if [[ "$f" == tree_sequence.trees && -s "$FULL_VCF" ]]; then continue; fi
+            [[ -s "${SIM_DIR}/${f}" ]] || { all_present=false; break; }
+        done
+
+        if $all_present; then
+            # Finished sim: drop any stale incomplete markers (what Snakemake
+            # itself removes on normal job completion) so later pipeline runs
+            # with --rerun-incomplete don't hit the same error, then skip.
+            # (--cleanup-metadata doesn't touch these markers.)
+            for f in "${SIM_OUTPUTS[@]}" .done; do
+                marker="${ROOT}/.snakemake/incomplete/$(incomplete_marker "${REL_DIR}/${f}")"
+                if [[ -e "$marker" ]]; then
+                    echo "sim ${PAD_ID}: complete but ${f} marked incomplete; removing stale marker"
+                    rm -f "$marker"
+                fi
+            done
+            echo "sim ${PAD_ID}: already complete (.done + all outputs present); skipping"
+            continue
+        fi
+
+        # .done without its outputs: stale sentinel. Remove it so Snakemake
+        # can regenerate the sim instead of refusing to touch a protected file.
+        echo "sim ${PAD_ID}: .done present but outputs missing/empty; removing stale .done to rerun"
+        chmod u+w "$DONE_FILE" && rm -f "$DONE_FILE"
+    fi
+
+    if ! snakemake -j "$SLURM_CPUS_PER_TASK" \
+      --snakefile "${ROOT}/simulation.smk" \
+      --directory "$ROOT" \
       --nolock \
       --rerun-incomplete \
-      "experiments/${DEMOGRAPHIC_MODEL}/simulations/${PAD_ID}/tree_sequence.trees"
+      "${REL_DIR}/tree_sequence.trees"; then
+        echo "sim ${PAD_ID}: snakemake FAILED" >&2
+        FAILED_IDS+=("$PAD_ID")
+    fi
 done
 
 # Calculate the overall elapsed time only at the last task in the array
@@ -119,4 +172,9 @@ if [ "$SLURM_ARRAY_TASK_ID" -eq $((TOTAL_TASKS / BATCH_SIZE - 1)) ]; then
     else
         echo "Error: Start time or end time not set properly."
     fi
+fi
+# Propagate failures to Slurm so a failed sim shows as FAILED, not COMPLETED.
+if (( ${#FAILED_IDS[@]} )); then
+    echo "Failed simulation IDs in this task: ${FAILED_IDS[*]}" >&2
+    exit 1
 fi

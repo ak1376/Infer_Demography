@@ -74,12 +74,14 @@ rule simulate:
         params = f"{SIM_BASEDIR}/{{sid}}/sampled_params.pkl",
         fig    = f"{SIM_BASEDIR}/{{sid}}/demes.png",
         meta   = f"{SIM_BASEDIR}/{{sid}}/bgs.meta.json",
-        # window_mode="chunked": chunk_window (a separate, later job) slices
-        # this same tree sequence into windows, so it must persist past this
-        # rule's own job. window_mode="replicates" never consumes it, so it
-        # stays temp (auto-deleted) there, same as always.
-        ts     = (f"{SIM_BASEDIR}/{{sid}}/tree_sequence.trees" if WINDOW_MODE == "chunked"
-                  else temp(f"{SIM_BASEDIR}/{{sid}}/tree_sequence.trees")),
+        # temp() in both window modes. window_mode="chunked": its only reader
+        # is materialize_sim_vcf (chunk_window slices the whole-genome VCF,
+        # not this file), so Snakemake deletes it once that VCF is built
+        # (~145 MB/sim). It survives the simulate stage itself because
+        # running_simulation.sh requests it as the target. Being temp, its
+        # absence later does NOT make Snakemake rerun simulate.
+        # window_mode="replicates" never consumes it.
+        ts     = temp(f"{SIM_BASEDIR}/{{sid}}/tree_sequence.trees"),
         done   = protected(f"{SIM_BASEDIR}/{{sid}}/.done"),
     params:
         sim_dir = SIM_BASEDIR,
@@ -284,6 +286,20 @@ else:
             # cfg: sample_ploidy 1 -> phased pseudo-diploid pairs; a "map"
             # recombination config -> windows/genetic_map.txt for LD binning.
             materialize_full_vcf(Path(input.trees), Path(params.out_winDir), cfg=CFG)
+
+            # Free the tree sequence (~145 MB/sim) now that the VCF replaces it.
+            # Done here, not via temp() alone: materialize_windows.sh runs with
+            # --allowed-rules materialize_sim_vcf, which leaves simulate out of
+            # the DAG, so Snakemake's own temp cleanup never fires there.
+            # Safe because ts is temp() in rule simulate: a missing temp file
+            # does not make Snakemake rerun simulate. Set
+            # "keep_tree_sequences": true in the experiment config to keep it.
+            if not CFG.get("keep_tree_sequences", False):
+                for f in output:
+                    if not (os.path.exists(f) and os.path.getsize(f) > 0):
+                        raise RuntimeError(f"materialize_sim_vcf: {f} missing/empty; keeping {input.trees}")
+                os.remove(input.trees)
+                print(f"materialize_sim_vcf: removed {input.trees}")
 
     rule chunk_window:
         input:

@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.plotting_helpers import visualizing_results, create_color_scheme
+from src.model_metrics import add_summary_mse
 
 # ---------- minimal helpers ----------
 
@@ -287,6 +288,12 @@ def linear_evaluation(
 
     _fill_rrmse(y_train, train_preds, "training")
     _fill_rrmse(y_val, val_preds, "validation")
+    # demographic-only / BGS-only / demographic+BGS averages (src/model_metrics.py)
+    add_summary_mse(
+        rrmse,
+        param_names,
+        {"training": (y_train, train_preds), "validation": (y_val, val_preds)},
+    )
 
     # save artifacts
     with open(model_directory / "mdl_obj.pkl", "wb") as f:

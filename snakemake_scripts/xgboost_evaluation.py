@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.plotting_helpers import visualizing_results, create_color_scheme
+from src.model_metrics import add_summary_mse
 
 
 # ------------------------ IO helpers ------------------------
@@ -541,6 +542,12 @@ def main(args: argparse.Namespace) -> None:
         err["validation_mse"][pname] = float(
             np.mean((y_val[:, i] - val_preds[:, i]) ** 2)
         )
+    # demographic-only / BGS-only / demographic+BGS averages (src/model_metrics.py)
+    add_summary_mse(
+        err,
+        targ_order,
+        {"training": (y_train, train_preds), "validation": (y_val, val_preds)},
+    )
 
     # save
     with open(out_dir / "mdl_obj.pkl", "wb") as f:
